@@ -529,7 +529,7 @@ def run_generation(
                     if notes:
                         return notes
         except Exception:
-            pass
+            _append_debug_log(f"NEURAL ENGINE FALLBACK (mode={mode}):\n{traceback.format_exc()}")
 
     # 3. Rule-guided Baroque counterpoint / chorale synthesizer fallback
     if mode == "fugue":

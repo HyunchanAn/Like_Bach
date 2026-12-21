@@ -904,9 +904,9 @@ class NeuralBachEngine:
                             parallel_ids.append(tid)
                             break
 
-        cross_pen = float(os.environ.get("LIKE_BACH_CROSS_PEN", "16.0"))
-        space_pen = float(os.environ.get("LIKE_BACH_SPACE_PEN", "6.0"))
-        par_pen = float(os.environ.get("LIKE_BACH_PAR_PEN", "9.0"))
+        cross_pen = float(os.environ.get("LIKE_BACH_CROSS_PEN", "10.0"))
+        space_pen = float(os.environ.get("LIKE_BACH_SPACE_PEN", "0.0"))
+        par_pen = float(os.environ.get("LIKE_BACH_PAR_PEN", "5.0"))
         if cross_ids:
             logits_1d[torch.tensor(cross_ids, dtype=torch.long, device=logits_1d.device)] -= cross_pen
         if spacing_ids:
