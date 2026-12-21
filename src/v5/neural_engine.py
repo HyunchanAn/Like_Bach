@@ -6,7 +6,12 @@ import sys
 
 sys.path.append(os.getcwd())
 from src.v5.models import UnifiedTransformerV5, BLOCK_SIZE
-from src.v5.evaluator import evaluate_composition_official, official_candidate_sort_key
+from src.v5.evaluator import (
+    evaluate_composition_official,
+    evaluate_fugue_structure,
+    official_candidate_sort_key,
+    repair_chorale_voice_leading,
+)
 
 from src.v4.models import BachTransformer, BachTokenizer
 import src.v4.models as models
@@ -247,7 +252,7 @@ class HybridFugueEngine:
                 masked_logits[0, rest_tid] = -1e9
 
         if rest_tid is not None and masked_logits[0, rest_tid] > -1e8:
-            masked_logits[0, rest_tid] -= 3.5
+            masked_logits[0, rest_tid] -= 5.5
 
         if not expecting_duration:
             num_active_pitches = sum([1 for tid in self.token_pitches if masked_logits[0, tid] > -1e8])
@@ -260,6 +265,37 @@ class HybridFugueEngine:
 
     @torch.no_grad()
     def generate_fugue(self, subject_notes, target_measures=16, temperature=0.55, refine_iters=3, stream_queue=None):
+        if not subject_notes:
+            self.last_official_evaluation = evaluate_composition_official([], include_jsymbolic=False)
+            return []
+        max_attempts = 1 if stream_queue is not None else int(os.environ.get("LIKE_BACH_FUGUE_ATTEMPTS", "3"))
+        best_notes = None
+        best_key = None
+        for attempt in range(max_attempts):
+            cand = self._generate_fugue_once(
+                subject_notes,
+                target_measures=target_measures,
+                temperature=temperature,
+                refine_iters=refine_iters,
+                stream_queue=stream_queue if attempt == 0 else None,
+            )
+            eval_res = evaluate_composition_official(cand, include_jsymbolic=True)
+            fstruct = evaluate_fugue_structure(cand, subject_notes)
+            eval_res["fugue_structure"] = fstruct
+            skey = official_candidate_sort_key(eval_res, target_measures=target_measures)
+            # Combine empty-beat penalty with official counterpoint key
+            empty_pen = 1 if fstruct["cont_empty_beat_rate"] > 0.15 else 0
+            combined_key = (skey[0], skey[1], empty_pen, skey[2], skey[3], skey[4], skey[5], skey[6])
+            if best_key is None or combined_key < best_key:
+                best_key = combined_key
+                best_notes = cand
+                self.last_official_evaluation = eval_res
+            if combined_key[:5] == (0, 0, 0, 0, 0):
+                return cand
+        return best_notes
+
+    @torch.no_grad()
+    def _generate_fugue_once(self, subject_notes, target_measures=16, temperature=0.55, refine_iters=3, stream_queue=None):
         import random
         if not subject_notes:
             return []
@@ -867,12 +903,15 @@ class NeuralBachEngine:
                             parallel_ids.append(tid)
                             break
 
+        cross_pen = float(os.environ.get("LIKE_BACH_CROSS_PEN", "16.0"))
+        space_pen = float(os.environ.get("LIKE_BACH_SPACE_PEN", "6.0"))
+        par_pen = float(os.environ.get("LIKE_BACH_PAR_PEN", "9.0"))
         if cross_ids:
-            logits_1d[torch.tensor(cross_ids, dtype=torch.long, device=logits_1d.device)] -= 25.0
+            logits_1d[torch.tensor(cross_ids, dtype=torch.long, device=logits_1d.device)] -= cross_pen
         if spacing_ids:
-            logits_1d[torch.tensor(spacing_ids, dtype=torch.long, device=logits_1d.device)] -= 14.0
+            logits_1d[torch.tensor(spacing_ids, dtype=torch.long, device=logits_1d.device)] -= space_pen
         if parallel_ids:
-            logits_1d[torch.tensor(parallel_ids, dtype=torch.long, device=logits_1d.device)] -= 18.0
+            logits_1d[torch.tensor(parallel_ids, dtype=torch.long, device=logits_1d.device)] -= par_pen
 
 
     @torch.no_grad()
@@ -892,6 +931,8 @@ class NeuralBachEngine:
                 refine_iters,
                 key_hint=key_hint,
             )
+            if os.environ.get("LIKE_BACH_CHORALE_REPAIR", "1") != "0":
+                notes = repair_chorale_voice_leading(notes)
             eval_res = evaluate_composition_official(notes, include_jsymbolic=True)
             sort_key = official_candidate_sort_key(eval_res, target_measures=target_measures)
 

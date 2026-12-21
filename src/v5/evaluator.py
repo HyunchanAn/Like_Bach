@@ -628,6 +628,271 @@ def evaluate_measure(notes_in_measure: Sequence[Dict[str, Any]]) -> List[Dict[st
     return errors
 
 
+def evaluate_fugue_structure(
+    notes_list: Sequence[Dict[str, Any]],
+    subject_notes: Sequence[Dict[str, Any]],
+    beats_per_bar: float = 4.0,
+) -> Dict[str, Any]:
+    """Evaluate fugue-specific formal and structural fidelity metrics.
+
+    Measures:
+    - exposition_voice_coverage: fraction of SATB voices entering in Exposition
+    - subject_reentry_count: transposition-invariant interval motif matches after Exposition
+    - cont_empty_beat_rate: fraction of beats with zero active notes after Exposition
+    - cont_polyphony: mean simultaneous active voices after Exposition
+    - final_cadence_score: authentic cadence check (V->I bass motion & consonant ending)
+    """
+    valid_notes = [n for n in notes_list if float(n.get("duration", 0.0)) > 0.001]
+    if not valid_notes or not subject_notes:
+        return {
+            "exposition_voice_coverage": 0.0,
+            "subject_reentry_count": 0,
+            "cont_empty_beat_rate": 1.0,
+            "cont_polyphony": 0.0,
+            "final_cadence_score": 0.0,
+        }
+
+    subj_sorted = sorted(subject_notes, key=lambda x: float(x.get("offset", 0.0)))
+    subj_end = max(
+        float(n.get("offset", 0.0)) + float(n.get("duration", 0.0)) for n in subj_sorted
+    )
+    subj_measures = max(1, int((subj_end + beats_per_bar - 0.05) // beats_per_bar))
+    exp_end_beat = float(4 * subj_measures) * beats_per_bar
+
+    exp_voices = {
+        int(n.get("voice", 1))
+        for n in valid_notes
+        if float(n.get("offset", 0.0)) < exp_end_beat
+    }
+    exp_coverage = round(len(exp_voices & {1, 2, 3, 4}) / 4.0, 4)
+
+    # Transposition-invariant subject interval motif matching in Continuation
+    subj_pitches = [int(n["pitch"]) for n in subj_sorted]
+    motif_len = min(5, max(0, len(subj_pitches) - 1))
+    reentry_count = 0
+    if motif_len >= 2:
+        target_iv = tuple(
+            subj_pitches[i + 1] - subj_pitches[i] for i in range(motif_len)
+        )
+        for v_id in (1, 2, 3, 4):
+            v_cont = sorted(
+                [
+                    n
+                    for n in valid_notes
+                    if int(n.get("voice", 1)) == v_id
+                    and float(n.get("offset", 0.0)) >= exp_end_beat - 0.05
+                ],
+                key=lambda x: float(x.get("offset", 0.0)),
+            )
+            vp = [int(n["pitch"]) for n in v_cont]
+            ivs = [vp[i + 1] - vp[i] for i in range(max(0, len(vp) - 1))]
+            i = 0
+            while i <= len(ivs) - motif_len:
+                if tuple(ivs[i : i + motif_len]) == target_iv:
+                    reentry_count += 1
+                    i += motif_len
+                else:
+                    i += 1
+
+    # Continuation texture (empty beat rate & mean active voices)
+    max_end = max(
+        float(n.get("offset", 0.0)) + float(n.get("duration", 0.0)) for n in valid_notes
+    )
+    if max_end > exp_end_beat + 0.5:
+        total_cont_beats = max(1, int(math.ceil(max_end - exp_end_beat)))
+        active_per_beat = []
+        for b_idx in range(total_cont_beats):
+            t_mid = exp_end_beat + b_idx + 0.25
+            active_voices = {
+                int(n.get("voice", 1))
+                for n in valid_notes
+                if float(n.get("offset", 0.0)) - 0.01
+                <= t_mid
+                < float(n.get("offset", 0.0)) + float(n.get("duration", 0.0)) - 0.01
+            }
+            active_per_beat.append(len(active_voices))
+        cont_empty_rate = round(
+            sum(1 for c in active_per_beat if c == 0) / len(active_per_beat), 4
+        )
+        nonzero = [c for c in active_per_beat if c > 0]
+        cont_poly = round(float(np.mean(nonzero)) if nonzero else 0.0, 4)
+    else:
+        cont_empty_rate = 0.0
+        cont_poly = 0.0
+
+    # Final cadence score (0.0..1.0): consonant ending + authentic bass 5->1 or 2->1
+    final_score = 0.0
+    t_end = max_end - 0.25
+    final_notes = [
+        n
+        for n in valid_notes
+        if float(n.get("offset", 0.0)) - 0.01
+        <= t_end
+        < float(n.get("offset", 0.0)) + float(n.get("duration", 0.0)) + 0.01
+    ]
+    if final_notes:
+        final_pcs = {int(n["pitch"]) % 12 for n in final_notes}
+        bass_notes = sorted(
+            [n for n in valid_notes if int(n.get("voice", 1)) == 4],
+            key=lambda x: float(x.get("offset", 0.0)),
+        )
+        if bass_notes:
+            final_bass_pc = int(bass_notes[-1]["pitch"]) % 12
+            # Check consonant major/minor triad or open 5th/8ve above bass
+            intervals_above_bass = {(pc - final_bass_pc) % 12 for pc in final_pcs}
+            if intervals_above_bass <= {0, 3, 4, 7}:
+                final_score += 0.5
+            # Check authentic dominant-to-tonic bass motion (P5 down / P4 up = +5/-7 mod 12)
+            if len(bass_notes) >= 2:
+                prev_bass_pc = int(bass_notes[-2]["pitch"]) % 12
+                bass_step = (final_bass_pc - prev_bass_pc) % 12
+                if bass_step == 5:  # V -> I (e.g. G -> C)
+                    final_score += 0.5
+                elif bass_step in (10, 2):  # step motion cadence fallback
+                    final_score += 0.25
+        elif len(final_pcs) <= 3:
+            final_score += 0.5
+
+    return {
+        "exposition_voice_coverage": exp_coverage,
+        "subject_reentry_count": reentry_count,
+        "cont_empty_beat_rate": cont_empty_rate,
+        "cont_polyphony": cont_poly,
+        "final_cadence_score": round(final_score, 4),
+    }
+
+
+def repair_chorale_voice_leading(
+    notes_list: Sequence[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Duration-preserving post-hoc voice-leading repair for 4-part chorales.
+
+    Never alters any note's offset, duration, voice, or the Soprano (voice 1) melody.
+    Uses octave folding on inner voices (Alto/Tenor) and Bass to eliminate
+    upper-part spacing violations (> 12 semitones) and voice crossings without
+    affecting rhythmic distributions (MGEval avg_IOI / note_length_hist).
+    """
+    repaired = [dict(n) for n in notes_list]
+    if not repaired:
+        return repaired
+
+    ranges = {
+        1: (60, 81),
+        2: (53, 74),
+        3: (45, 67),
+        4: (40, 62),
+    }
+
+    # Build chronological attack-offset slices
+    offsets = sorted({round(float(n["offset"]), 4) for n in repaired})
+    for _pass in range(2):
+        prev_slice: Dict[int, Dict[str, Any]] = {}
+        for off in offsets:
+            curr_slice: Dict[int, Dict[str, Any]] = {}
+            for n in repaired:
+                n_off = float(n["offset"])
+                n_end = n_off + float(n["duration"])
+                if n_off - 0.001 <= off < n_end - 0.001:
+                    v_id = int(n["voice"])
+                    if v_id not in curr_slice or abs(n_off - off) < 0.01:
+                        curr_slice[v_id] = n
+
+            # 1. Fix voice crossings & upper-part spacing (S-A <= 12, A-T <= 12) via octave folding
+            # Only adjust notes that START at this exact offset so sustained ties don't jump
+            for v_id in (2, 3):
+                n_curr = curr_slice.get(v_id)
+                n_above = curr_slice.get(v_id - 1)
+                if n_curr is None or n_above is None:
+                    continue
+                if abs(float(n_curr["offset"]) - off) > 0.01:
+                    continue
+                p_curr = int(n_curr["pitch"])
+                p_above = int(n_above["pitch"])
+                lo, hi = ranges[v_id]
+                if p_curr > p_above and (p_curr - 12) >= lo:
+                    n_curr["pitch"] = p_curr - 12
+                elif (p_above - p_curr) > 12 and (p_curr + 12) <= hi and (p_curr + 12) <= p_above:
+                    n_curr["pitch"] = p_curr + 12
+
+            # Fix Bass crossing above Tenor
+            n_bass = curr_slice.get(4)
+            n_tenor = curr_slice.get(3)
+            if (
+                n_bass is not None
+                and n_tenor is not None
+                and abs(float(n_bass["offset"]) - off) <= 0.01
+            ):
+                p_b = int(n_bass["pitch"])
+                p_t = int(n_tenor["pitch"])
+                lo_b, _hi_b = ranges[4]
+                if p_b > p_t and (p_b - 12) >= lo_b:
+                    n_bass["pitch"] = p_b - 12
+
+            # 2. Avoid parallel 5ths/8ths on inner voices by trying octave flip if legal
+            if prev_slice:
+                for v_id in (2, 3):
+                    n_curr = curr_slice.get(v_id)
+                    n_prev = prev_slice.get(v_id)
+                    if n_curr is None or n_prev is None:
+                        continue
+                    if abs(float(n_curr["offset"]) - off) > 0.01:
+                        continue
+                    p_curr = int(n_curr["pitch"])
+                    p_prev = int(n_prev["pitch"])
+                    if p_curr == p_prev:
+                        continue
+                    has_parallel = False
+                    for o_id in (1, 2, 3, 4):
+                        if o_id == v_id or o_id not in curr_slice or o_id not in prev_slice:
+                            continue
+                        po_curr = int(curr_slice[o_id]["pitch"])
+                        po_prev = int(prev_slice[o_id]["pitch"])
+                        if po_curr == po_prev:
+                            continue
+                        iv_prev = abs(p_prev - po_prev) % 12
+                        iv_curr = abs(p_curr - po_curr) % 12
+                        if iv_prev in (0, 7) and iv_curr == iv_prev:
+                            has_parallel = True
+                            break
+                    if has_parallel:
+                        lo, hi = ranges[v_id]
+                        p_above = int(curr_slice[v_id - 1]["pitch"]) if (v_id - 1) in curr_slice else hi
+                        p_below = int(curr_slice[v_id + 1]["pitch"]) if (v_id + 1) in curr_slice else lo
+                        # Try chordal triad substitution within strict neighbor range (keeps pitch class harmony)
+                        chord_pcs = {int(curr_slice[k]["pitch"]) % 12 for k in curr_slice if k != v_id}
+                        best_p = p_curr
+                        for delta in (1, -1, 2, -2, 3, -3, 4, -4, 5, -5):
+                            cand = p_curr + delta
+                            if not (lo <= cand <= hi and p_below <= cand <= p_above):
+                                continue
+                            if (p_above - cand) > 12:
+                                continue
+                            if cand % 12 not in chord_pcs and abs(delta) > 2:
+                                continue
+                            # Check candidate creates no parallel 5th/8th with any active voice
+                            bad = False
+                            for o_id in (1, 2, 3, 4):
+                                if o_id == v_id or o_id not in curr_slice or o_id not in prev_slice:
+                                    continue
+                                po_curr = int(curr_slice[o_id]["pitch"])
+                                po_prev = int(prev_slice[o_id]["pitch"])
+                                if po_curr == po_prev:
+                                    continue
+                                iv_prev = abs(p_prev - po_prev) % 12
+                                iv_curr = abs(cand - po_curr) % 12
+                                if iv_prev in (0, 7) and iv_curr == iv_prev:
+                                    bad = True
+                                    break
+                            if not bad and cand != p_curr:
+                                best_p = cand
+                                break
+                        n_curr["pitch"] = best_p
+
+            prev_slice = curr_slice
+
+    return repaired
+
+
 if __name__ == "__main__":
     print("=== Official music21 + jSymbolic + MusPy Benchmark on J.S. Bach Corpus ===")
     sample_bwvs = ["bwv66.6", "bwv269", "bwv270", "bwv271", "bwv272"]

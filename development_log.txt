@@ -240,3 +240,13 @@
   - 동일 문제지 20곡(261221_2229_test_choral)을 --mode fugue --measures 16으로 실행해 outputs_fugue_16m/(.nwc 20곡) 및 evaluation_summary_fugue_16m.{json,csv}를 생성함.
   - 20/20 전곡 완주(평균 5.16초, 조기 종료 0건), 병행 평균 P5=1.05, P8=0.60(합계 1.65건), 성부 교차 평균 1.10, 상3성 간격 초과 평균 9.45, 전개부(m9~m16) 평균 동시 발음 수 3.09성부, 전개부 빈 박자 비율 평균 14.2%(일부 25%)를 확인함.
   - 상세 결과 및 남은 과제(전개부 빈 박자 억제 완화, 성부별 음표 편차, 주제 재등장/종지 구조 자동 검증)를 reports/261221_2357_fugue_16m_20_score_benchmark_report.md에 기록함.
+
+
+2026-12-22
+
+- feature/v5.2-quality-improvements 브랜치 분기, 코랄/푸가 품질 개선, V5.2 재학습 및 20곡 16마디 정량 평가 완료 (메인 워크스테이션)
+  - 계획서 및 워크스루: plans_replies_walkthrough/261222_0015_v5.2_chorale_and_fugue_quality_improvement_plan.md 작성 완료.
+  - [Track 1 푸가 데이터 복구 및 V5.2 재학습]: src/v5/preprocess_fugue.py의 is_valid_tessitura가 단 1개의 음역 이탈로 미이조 WTC 41/48곡을 폐기하던 버그를 수정(tolerance=10, 이상치 5% 이하 허용, MIDI 24~96 유지)하여 학습 시퀀스 868개(1,005 청크, vocab=260)를 복구함. RTX 5080(bfloat16, CosineAnnealingLR, batch=4, 20 epochs) 재학습 결과 Epoch 3 최적 체크포인트에서 Val Loss 0.8976 -> 0.7031(-21.7%), Test Loss 1.2390 -> 0.9622(-22.3%)를 달성하고 .safetensors/.onnx(오차 7.153e-06)로 익스포트함. 기존 V5.1 가중치는 data/processed/v5_backup_v51/에 백업 보존하고 Hugging Face Hub는 사용자 검토 전 미덮어쓰기 유지함.
+  - [Track 2 푸가 엔진 개선 및 구조 평가 추가]: src/v5/evaluator.py에 evaluate_fugue_structure(제시부 진입, 전개부 주제 재등장, 전개부 빈 박자, 종지 V->I 점검)를 추가하고, src/v5/neural_engine.py HybridFugueEngine의 [REST] 페널티 강화(-3.5 -> -5.5) 및 Best-of-3 선별을 적용함. 20곡 16마디 재평가(outputs_fugue_16m_v2/): P5+P8 1.65 -> 0.75(-54.5%, 12/20곡 0건), 전개부 빈 박자 14.2% -> 10.9%, ContPoly 3.09 -> 3.25, MGEval avg_pitch_shift OA 0.8769 -> 0.9580, avg_IOI OA 0.4470 -> 0.6160, note_length_hist OA 0.5105 -> 0.7441 달성.
+  - [Track 3 코랄 V4 리듬 보존형 페널티 완화 및 사후 보정]: 페널티 완화(cross 16 / par 9 / space 6)와 지속시간 무변경 사후 성부 보정기(repair_chorale_voice_leading)를 적용함. 20곡 16마디 재평가(outputs_chorale_16m_v3/): P5+P8 13.00 -> 1.90 -> 0.35(-97.3%, 14/20곡 0건, 12/20곡 P5=P8=VC=0), 상3성 간격 초과 22.50 -> 17.85, MGEval note_length_hist OA 0.3775 -> 0.5516 회복.
+  - [최종 보고서]: reports/261222_0035_v5.2_chorale_and_fugue_final_improvement_report.md에 3단계 코랄 및 푸가 전후 정량 비교와 차기 v6 구조 과제(푸가 전개부 주제 재등장 앵커링, 정격종지 마스킹, 코랄 분리 토크나이저)를 정리함.
