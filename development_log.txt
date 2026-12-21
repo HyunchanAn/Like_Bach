@@ -219,3 +219,13 @@
   - [이슈 #32 해결]: 미사용 구버전 디렉토리(src/v3) 및 임시 디버그 로그를 제거하고, MIT 라이선스 및 KernScores/music21 출처를 명시한 LICENSE 파일을 생성함. README.md를 NWC 2.75 User Tool 중심으로 전면 개편함.
   - [원격 CI/CD 검증 및 브랜치 이원화 운영 확정]: Pull Request #35를 통해 원격 GitHub Actions CI(Run 42647428086: 12개 단위/통합 테스트 및 Hugging Face 가중치 자동 복구 포함) 100% 통과를 검증한 뒤, 향후 독자적인 UI 개발을 이어갈 main 브랜치와 NWC 2.75 전용 부가기능 브랜치(feature/nwc-user-tool)를 독립 트랙으로 분리 유지하기 위해 PR #35를 병합하지 않고 닫음(Closed).
   - [NWC 전용 브랜치 경량화 완료]: main 브랜치에 보존된 웹 프론트엔드 디렉토리(ui/v4-app), 웹 스튜디오 구동 배치 파일(initial.bat, kill.bat), 일회성 패치 스크립트(script.py, scratch/, scripts/legacy/)를 feature/nwc-user-tool 브랜치에서 전수 제거하고, .github/workflows/ci.yml을 순수 파이썬 NWC 엔진 CI 파이프라인으로 개편함.
+
+
+2026-12-21
+
+- NWC 2.75 User Tool 이중 줄바꿈 버그 수정, 진단 로깅 추가 및 20곡 코랄 8마디 벤치마크 평가 완료 (메인 워크스테이션)
+  - scripts/install_nwc_tool.py에서 nwc2UserTools.ini 저장 시 발생하던 이중 줄바꿈(\r\r\n) 버그를 newline="\r\n" 지정으로 수정하고 재등록하여, NWC2 내부 User Tool 실행 성공(STDIN/STDOUT 정상 파이프 연결, elapsed=3.95s)을 확인함.
+  - src/nwc/nwc_user_tool.py에 실행 인자, STDIN 요약, 파싱 결과, 성공/예외 트레이스백을 debug_logs/nwc_user_tool.log에 기록하는 진단 로깅을 추가함.
+  - C:\Users\sg\Downloads\Like Bach test 폴더에 기존 SONG2.nwc 원본을 보존한 채 2마디(4/4, 8박) 단선율 문제지 19곡을 추가 생성하여 총 20곡(SONG1.nwc ~ SONG20.nwc)을 구축함.
+  - nwc-conv.exe와 src/nwc/nwc_user_tool.py(--mode chorale --measures 8)를 연동해 20곡 전곡의 4성부 코랄 결과물(.nwc 및 .nwctxt)을 생성(20/20 성공, 평균 10.78초)하고, src/v5/evaluator.py(music21.figuredBass.checker, jSymbolic 2.2, MusPy, MGEval) 기반 평가를 수행함.
+  - 평가 결과: MGEval 음고 분포 중첩도(total_used_pitch OA=0.9014, pitch_range OA=0.8827, pitch_class_histogram OA=0.8780, avg_pitch_shift OA=0.8385) 및 순차 진행 비율(0.648 vs 바흐 0.657)은 원곡과 근접했으나, 병행 5도/8도(평균 P5=2.30, P8=2.35), 상3성 간격 1옥타브 초과(평균 9.70), 리듬 분포 괴리(avg_IOI OA=0.6759, note_length_hist OA=0.7032), 조기 종료 2곡(SONG15 2.75마디, SONG17 4.50마디), 입력 조성 무시(raw_key='C' 하드코딩) 문제를 도출하여 reports/261221_2230_chorale_20_score_nwc_benchmark_report.md에 기록함.

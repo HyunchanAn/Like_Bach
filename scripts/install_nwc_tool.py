@@ -104,8 +104,8 @@ def update_ini_file(ini_path: str, tool_defs: dict[str, str]) -> None:
             out_lines.append(f"{k}={v}")
         out_lines.append("")
 
-    with open(ini_path, "w", encoding="mbcs", errors="replace") as f:
-        f.write("\r\n".join(out_lines))
+    with open(ini_path, "w", encoding="mbcs", errors="replace", newline="\r\n") as f:
+        f.write("\n".join(out_lines))
 
 
 def update_nwc_registry(default_tool_name: str) -> None:

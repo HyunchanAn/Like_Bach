@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import datetime
 import io
 import json
 import os
 import pickle
 import sys
+import time
+import traceback
 import urllib.error
 import urllib.request
 from typing import Any
@@ -540,9 +543,24 @@ def run_generation(
     )
 
 
+def _append_debug_log(message: str) -> None:
+    """Append diagnostic trace information to debug_logs/nwc_user_tool.log."""
+    try:
+        log_dir = os.path.join(PROJECT_ROOT, "debug_logs")
+        os.makedirs(log_dir, exist_ok=True)
+        log_path = os.path.join(log_dir, "nwc_user_tool.log")
+        ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with open(log_path, "a", encoding="utf-8", errors="replace") as f:
+            f.write(f"[{ts}] {message}\n")
+    except Exception:
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     """Main entry point invoked by NoteWorthy Composer 2 User Tool."""
+    t0 = time.perf_counter()
     os.chdir(PROJECT_ROOT)
+    _append_debug_log(f"START argv={argv if argv is not None else sys.argv[1:]} cwd={os.getcwd()} py={sys.executable}")
 
     parser = argparse.ArgumentParser(description="Like_Bach NWC2 User Tool")
     parser.add_argument(
@@ -588,59 +606,78 @@ def main(argv: list[str] | None = None) -> int:
 
     # Read NWCTXT from stdin
     raw_input = sys.stdin.read()
+    _append_debug_log(f"STDIN len={len(raw_input)} head={raw_input[:160]!r}")
     if not raw_input or not raw_input.strip():
-        sys.stderr.write("Like_Bach Error: No NWC notation text received on STDIN.\n")
+        msg = "Like_Bach Error: No NWC notation text received on STDIN.\n"
+        _append_debug_log("ABORT: empty STDIN")
+        sys.stderr.write(msg)
         return 1
 
-    parsed_doc = parse_nwctxt(raw_input)
-    subject_notes = parsed_doc.get("subject_notes", [])
-    if not subject_notes:
-        sys.stderr.write(
-            "Like_Bach Notice: Please enter at least one note on the staff before running Like_Bach.\n"
+    try:
+        parsed_doc = parse_nwctxt(raw_input)
+        subject_notes = parsed_doc.get("subject_notes", [])
+        _append_debug_log(
+            f"PARSED mode={parsed_doc.get('mode')} notes={len(subject_notes)} "
+            f"key={parsed_doc.get('key_sig_str')} ts={parsed_doc.get('time_sig_str')}"
         )
-        return 1
+        if not subject_notes:
+            msg = "Like_Bach Notice: Please enter at least one note on the staff before running Like_Bach.\n"
+            _append_debug_log("ABORT: no subject_notes")
+            sys.stderr.write(msg)
+            return 1
 
-    beats_per_bar = parse_time_signature(parsed_doc.get("time_sig_str", "4/4"))
-    subj_end = max(float(n["offset"]) + float(n["duration"]) for n in subject_notes)
-    subj_measures = max(1, int((subj_end + beats_per_bar - 0.05) // beats_per_bar))
+        beats_per_bar = parse_time_signature(parsed_doc.get("time_sig_str", "4/4"))
+        subj_end = max(float(n["offset"]) + float(n["duration"]) for n in subject_notes)
+        subj_measures = max(1, int((subj_end + beats_per_bar - 0.05) // beats_per_bar))
 
-    if mode == "fugue":
-        effective_measures = max(target_measures, 4 * subj_measures)
-    else:
-        effective_measures = max(target_measures, subj_measures)
+        if mode == "fugue":
+            effective_measures = max(target_measures, 4 * subj_measures)
+        else:
+            effective_measures = max(target_measures, subj_measures)
 
-    generated_notes = run_generation(
-        subject_notes=subject_notes,
-        mode=mode,
-        target_measures=effective_measures,
-        temperature=temperature,
-        beats_per_bar=beats_per_bar,
-        force_neural=args.force_neural,
-    )
-
-    if not generated_notes:
-        sys.stderr.write("Like_Bach Error: Failed to generate notes.\n")
-        return 1
-
-    if parsed_doc.get("mode") == "ClipText":
-        output_nwctxt = build_clip_nwctxt(
-            parsed_doc=parsed_doc,
-            generated_notes=generated_notes,
+        generated_notes = run_generation(
+            subject_notes=subject_notes,
             mode=mode,
             target_measures=effective_measures,
-            clip_style=args.clip_style,
-        )
-    else:
-        output_nwctxt = build_full_score_nwctxt(
-            parsed_doc=parsed_doc,
-            generated_notes=generated_notes,
-            mode=mode,
-            target_measures=effective_measures,
+            temperature=temperature,
+            beats_per_bar=beats_per_bar,
+            force_neural=args.force_neural,
         )
 
-    sys.stdout.write(output_nwctxt)
-    sys.stdout.flush()
-    return 0
+        if not generated_notes:
+            msg = "Like_Bach Error: Failed to generate notes.\n"
+            _append_debug_log("ABORT: generated_notes empty")
+            sys.stderr.write(msg)
+            return 1
+
+        if parsed_doc.get("mode") == "ClipText":
+            output_nwctxt = build_clip_nwctxt(
+                parsed_doc=parsed_doc,
+                generated_notes=generated_notes,
+                mode=mode,
+                target_measures=effective_measures,
+                clip_style=args.clip_style,
+            )
+        else:
+            output_nwctxt = build_full_score_nwctxt(
+                parsed_doc=parsed_doc,
+                generated_notes=generated_notes,
+                mode=mode,
+                target_measures=effective_measures,
+            )
+
+        sys.stdout.write(output_nwctxt)
+        sys.stdout.flush()
+        elapsed = time.perf_counter() - t0
+        _append_debug_log(
+            f"SUCCESS out_notes={len(generated_notes)} out_len={len(output_nwctxt)} elapsed={elapsed:.2f}s"
+        )
+        return 0
+    except Exception:
+        tb = traceback.format_exc()
+        _append_debug_log(f"EXCEPTION:\n{tb}")
+        sys.stderr.write(f"Like_Bach Unhandled Error:\n{tb}\n")
+        return 1
 
 
 if __name__ == "__main__":
