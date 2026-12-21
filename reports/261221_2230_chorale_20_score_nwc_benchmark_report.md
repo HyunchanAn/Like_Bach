@@ -2,15 +2,15 @@
 
 ## 1. 실험 개요
 
-- 테스트 폴더: `C:/Users/sg/Downloads/Like Bach test`
+- 테스트 폴더: `C:/Users/sg/Documents/Github/Like_Bach/261221_2229_test_choral` (기존 `C:/Users/sg/Downloads/Like Bach test`에서 이동됨)
 - 문제지 구성: 사용자 원본 `SONG2.nwc`를 포함한 2마디(4/4박자, 8박) 단선율 주제 20곡 (`SONG1.nwc` ~ `SONG20.nwc`)
 - 실행 기능: NWC 2.75 User Tool `Like Bach: 4-Voice Chorale (Full Score)` (`src/nwc/nwc_user_tool.py --mode chorale --measures 8`)
 - 변환 도구: `nwc-conv.exe` (`-nwctxt` 입력 변환 및 `-nwc` 결과물 변환)
 - 평가 프레임워크: `src/v5/evaluator.py` (MIT `music21.figuredBass.checker`/`possibility`, McGill `jSymbolic 2.2`, UCSD `MusPy`, Georgia Tech `MGEval`)
 - 결과물 경로:
-  - `.nwc` 결과 악보 20곡: `C:/Users/sg/Downloads/Like Bach test/outputs_chorale_8m/`
-  - `.nwctxt` 원본 출력 20곡: `C:/Users/sg/Downloads/Like Bach test/outputs_chorale_8m_nwctxt/`
-  - 상세 수치 파일: `evaluation_summary.json`, `evaluation_summary.csv`
+  - `.nwc` 결과 악보 20곡: `C:/Users/sg/Documents/Github/Like_Bach/261221_2229_test_choral/outputs_chorale_8m/`
+  - `.nwctxt` 원본 출력 20곡: `C:/Users/sg/Documents/Github/Like_Bach/261221_2229_test_choral/outputs_chorale_8m_nwctxt/`
+  - 상세 수치 파일: `261221_2229_test_choral/evaluation_summary.json`, `261221_2229_test_choral/evaluation_summary.csv`
 
 ---
 
