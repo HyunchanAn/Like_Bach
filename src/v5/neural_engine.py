@@ -184,10 +184,14 @@ class HybridFugueEngine:
                     if p >= other_p: 
                         is_absolute_violator = True
                         break
+                    if voice in (2, 3) and (voice - other_v) == 1 and (other_p - p) > 12:
+                        is_violator = True
                 elif other_v > voice: 
                     if p <= other_p: 
                         is_absolute_violator = True
                         break
+                    if other_v in (2, 3) and (other_v - voice) == 1 and (p - other_p) > 12:
+                        is_violator = True
                         
             if is_absolute_violator:
                 absolute_violators.add(tid)
@@ -487,8 +491,95 @@ class HybridFugueEngine:
             debug_data_cont = {str(m): [f"=== Measure {m} Generation Start (Retry: {measure_retries.get(m, 0)}) ===", "AI 자유 대위법 전개 중..."]}
             measure_failed = False
             
+            # Determine formal Middle Entry anchor (first measure after Exposition, transposed -5/+7/0 to fit range)
+            middle_entry_start_m = end_m_exp + 1
+            middle_entry_end_m = min(target_measures - 2, middle_entry_start_m + subject_measures - 1)
+            middle_entry_voice = 1 if (m % 2 == 1 or subject_measures >= 1) else 2
+            use_middle_entry = (
+                os.environ.get("LIKE_BACH_FUGUE_MIDDLE_ENTRY", "1") != "0"
+                and target_measures >= end_m_exp + subject_measures + 2
+                and middle_entry_start_m <= m <= middle_entry_end_m
+            )
+            use_final_cadence = (
+                os.environ.get("LIKE_BACH_FUGUE_CADENCE", "1") != "0"
+                and m == target_measures
+            )
+
+            # Infer tonic pitch class from first subject note (reliable Baroque opening pitch)
+            subj_tonic_pc = int(subject_notes[0]["pitch"]) % 12 if subject_notes else 0
+            subj_dom_pc = (subj_tonic_pc + 7) % 12
+
             for v in range(1, 5):
                 current_seq.append(f"[VOICE_{v}]")
+
+                # A. Formal Middle Entry in Continuation (Voice 1 restated in Tonic or Dominant/Subdominant)
+                if use_middle_entry and v == middle_entry_voice:
+                    start_beat = (m - middle_entry_start_m) * 4.0
+                    end_beat = start_beat + 4.0
+                    notes_in_m = [
+                        n for n in subject_notes
+                        if n["offset"] < end_beat and n["offset"] + n["duration"] > start_beat
+                    ]
+                    if notes_in_m:
+                        # Choose transposition (+5 subdominant / -7 dominant / 0 tonic) keeping Soprano within C4..A5
+                        best_trans = 0
+                        for cand_t in (-5, 5, -7, 0):
+                            ps = [int(n["pitch"]) + cand_t for n in notes_in_m]
+                            if min(ps) >= 60 and max(ps) <= 81:
+                                best_trans = cand_t
+                                break
+                        curr_b = start_beat
+                        for n in sorted(notes_in_m, key=lambda x: x["offset"]):
+                            if n["offset"] > curr_b:
+                                current_seq.extend(["[REST]", f"D{round(n['offset'] - curr_b, 3)}"])
+                                curr_b = n["offset"]
+                            ns = max(n["offset"], start_beat)
+                            ne = min(n["offset"] + n["duration"], end_beat)
+                            nd = ne - ns
+                            if nd > 0:
+                                p_val = max(60, min(81, int(n["pitch"]) + best_trans))
+                                current_seq.extend([f"P{p_val}", f"D{round(nd, 3)}"])
+                                curr_b += nd
+                                last_pitches[v] = p_val
+                        if curr_b < end_beat:
+                            current_seq.extend(["[REST]", f"D{round(end_beat - curr_b, 3)}"])
+                        continue
+
+                # B. Authentic Final Cadence (V -> I) on final measure
+                if use_final_cadence:
+                    # Determine major vs minor tonic triad from subject pitch classes
+                    subj_pcs = {int(n["pitch"]) % 12 for n in subject_notes}
+                    is_minor_mode = ((subj_tonic_pc + 3) % 12 in subj_pcs) and ((subj_tonic_pc + 4) % 12 not in subj_pcs)
+                    # Beats 0..2: Dominant (V); Beats 2..4: Tonic (I) with consonant spacing
+                    def _nearest_in_range(pc, lo, hi, target):
+                        cands = [p for p in range(lo, hi + 1) if p % 12 == pc]
+                        if not cands:
+                            return target
+                        return min(cands, key=lambda p: abs(p - target))
+
+                    if v == 4:
+                        # Bass: V (5) -> I (1)
+                        p_dom = _nearest_in_range(subj_dom_pc, 40, 52, 43)
+                        p_ton = _nearest_in_range(subj_tonic_pc, 40, 55, p_dom + 5 if p_dom + 5 <= 55 else p_dom - 7)
+                        if (p_ton - p_dom) % 12 != 5:
+                            p_ton = _nearest_in_range(subj_tonic_pc, 40, 58, p_dom + 5)
+                    elif v == 3:
+                        # Tenor: common tone 5 -> 5 (oblique motion, zero parallels)
+                        p_dom = _nearest_in_range(subj_dom_pc, 50, 62, 55)
+                        p_ton = p_dom
+                    elif v == 2:
+                        # Alto: 2 -> 3 (stepwise resolution into tonic 3rd)
+                        p_dom = _nearest_in_range((subj_tonic_pc + 2) % 12, 57, 68, 62)
+                        p_ton = p_dom + (1 if is_minor_mode else 2)
+                    else:
+                        # Soprano: leading tone 7 -> 1 (classic authentic resolution)
+                        p_ton = _nearest_in_range(subj_tonic_pc, 66, 79, 72)
+                        p_dom = p_ton - 1
+
+                    current_seq.extend([f"P{p_dom}", "D2.0", f"P{p_ton}", "D2.0"])
+                    last_pitches[v] = p_ton
+                    continue
+
                 idx = torch.tensor([self.tokenizer.encode(current_seq)], dtype=torch.long, device=self.device)
                 target_offset = m * 4.0
 
@@ -593,7 +684,6 @@ class HybridFugueEngine:
                 
         # Write the final debug document to disk
         try:
-            import os
             import datetime
             os.makedirs("debug_logs", exist_ok=True)
             timestamp = datetime.datetime.now().strftime("%Y-%m-%d-%H-%M")
