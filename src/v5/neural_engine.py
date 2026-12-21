@@ -758,8 +758,125 @@ class NeuralBachEngine:
                 active_voices.add(token[:4])
         return active_voices
 
+    def _get_voice_pitch_map_at_slice(self, current_seq, skip_current=False):
+        """Return {voice_str: pitch_int} for the current or immediately previous [TIME_] slice."""
+        voice_map = {}
+        seen_time = 0
+        for token in reversed(current_seq):
+            if token.startswith("[TIME_"):
+                if not skip_current:
+                    break
+                seen_time += 1
+                if seen_time >= 2:
+                    break
+                continue
+            if skip_current and seen_time == 0:
+                continue
+            if token.startswith("[V") and len(token) >= 4:
+                v_tag = token[:4]
+                if v_tag not in voice_map:
+                    try:
+                        parts = token.split()
+                        if len(parts) >= 2 and parts[1].startswith("P"):
+                            voice_map[v_tag] = int(parts[1][1:])
+                    except Exception:
+                        pass
+        return voice_map
+
+    def _resolve_key_token(self, key_hint=None):
+        """Normalize an input key signature hint to a valid V4 tokenizer [KEY_*] token."""
+        if not key_hint:
+            return "[KEY_C]"
+        k = str(key_hint).strip().replace("b", "-")
+        # Guard against uppercase B- confusion; keep tonic uppercase and optional minor 'm'
+        if k.startswith("[KEY_") and k.endswith("]"):
+            cand = k
+        else:
+            cand = f"[KEY_{k}]"
+        if cand in self.tokenizer.stoi:
+            return cand
+        if len(k) >= 1:
+            alt = f"[KEY_{k[0].upper()}{k[1:]}]"
+            if alt in self.tokenizer.stoi:
+                return alt
+        return "[KEY_C]"
+
+    def _apply_chorale_voice_leading_mask(self, logits_1d, current_seq, t_pitches, t_voices):
+        """Apply real-time logit penalties for parallel 5ths/8ths, voice crossings, and upper-part spacing.
+        Batched index update avoids per-token CUDA synchronization overhead.
+        """
+        curr_map = self._get_voice_pitch_map_at_slice(current_seq, skip_current=False)
+        prev_map = self._get_voice_pitch_map_at_slice(current_seq, skip_current=True)
+        if not curr_map:
+            return
+
+        voice_order = {"[V1]": 1, "[V2]": 2, "[V3]": 3, "[V4]": 4}
+        cross_ids = []
+        spacing_ids = []
+        parallel_ids = []
+
+        # Cache (voice_tag -> list of (tid, pitch)) once per tokenizer dict id
+        cache = getattr(self, "_vl_voice_cache", None)
+        if cache is None:
+            cache = {}
+            self._vl_voice_cache = cache
+        cache_key = id(t_voices)
+        by_voice = cache.get(cache_key)
+        if by_voice is None:
+            by_voice = {}
+            for tid, v_tag in t_voices.items():
+                if v_tag in voice_order and tid in t_pitches:
+                    by_voice.setdefault(v_tag, []).append((tid, t_pitches[tid]))
+            cache[cache_key] = by_voice
+
+        for v_tag, pairs in by_voice.items():
+            if v_tag in curr_map:
+                continue
+            v_idx = voice_order[v_tag]
+            has_prev = v_tag in prev_map
+            prev_p_v = prev_map.get(v_tag)
+
+            # Precompute active moving voices for parallel 5th/8th check
+            moving_others = []
+            if has_prev:
+                for other_v, curr_p_other in curr_map.items():
+                    if other_v in prev_map and curr_p_other != prev_map[other_v]:
+                        prev_iv = abs(prev_p_v - prev_map[other_v]) % 12
+                        if prev_iv in (0, 7):
+                            moving_others.append((curr_p_other, prev_iv))
+
+            higher_others = [(o_idx, op) for ov, op in curr_map.items() for o_idx in (voice_order.get(ov),) if o_idx is not None and o_idx < v_idx]
+            lower_others = [(o_idx, op) for ov, op in curr_map.items() for o_idx in (voice_order.get(ov),) if o_idx is not None and o_idx > v_idx]
+
+            for tid, p in pairs:
+                for o_idx, other_p in higher_others:
+                    if p > other_p:
+                        cross_ids.append(tid)
+                        break
+                    if v_idx in (2, 3) and (v_idx - o_idx) == 1 and (other_p - p) > 12:
+                        spacing_ids.append(tid)
+                for o_idx, other_p in lower_others:
+                    if p < other_p:
+                        cross_ids.append(tid)
+                        break
+                    if o_idx in (2, 3) and (o_idx - v_idx) == 1 and (p - other_p) > 12:
+                        spacing_ids.append(tid)
+                if moving_others and p != prev_p_v:
+                    for curr_p_other, prev_iv in moving_others:
+                        if abs(p - curr_p_other) % 12 == prev_iv:
+                            parallel_ids.append(tid)
+                            break
+
+        if cross_ids:
+            logits_1d[torch.tensor(cross_ids, dtype=torch.long, device=logits_1d.device)] -= 25.0
+        if spacing_ids:
+            logits_1d[torch.tensor(spacing_ids, dtype=torch.long, device=logits_1d.device)] -= 14.0
+        if parallel_ids:
+            logits_1d[torch.tensor(parallel_ids, dtype=torch.long, device=logits_1d.device)] -= 18.0
+
+
     @torch.no_grad()
-    def generate_response(self, subject_notes, target_measures=16, temperature=0.8, refine_iters=3):
+    def generate_response(self, subject_notes, target_measures=16, temperature=0.8, refine_iters=3, key_hint=None):
         if not subject_notes:
             self.last_official_evaluation = evaluate_composition_official([], include_jsymbolic=False)
             return []
@@ -768,17 +885,23 @@ class NeuralBachEngine:
         max_attempts = 5
 
         for _attempt in range(max_attempts):
-            notes = self._generate_single_response(subject_notes, target_measures, temperature, refine_iters)
+            notes = self._generate_single_response(
+                subject_notes,
+                target_measures,
+                temperature,
+                refine_iters,
+                key_hint=key_hint,
+            )
             eval_res = evaluate_composition_official(notes, include_jsymbolic=True)
-            sort_key = official_candidate_sort_key(eval_res)
+            sort_key = official_candidate_sort_key(eval_res, target_measures=target_measures)
 
             if best_key is None or sort_key < best_key:
                 best_key = sort_key
                 best_notes = notes
                 self.last_official_evaluation = eval_res
 
-            # Early accept if 0 span violations, 0 parallel 5ths/8ths, 0 voice crossings, and close to Bach corpus
-            if sort_key[:3] == (0, 0, 0) and sort_key[4] <= 0.15:
+            # Early accept if full length, 0 span viol, 0 P5/P8, 0 crossings, 0 spacing viol, close to Bach corpus
+            if sort_key[:5] == (0, 0, 0, 0, 0) and sort_key[6] <= 0.15:
                 return notes
 
         return best_notes
@@ -798,14 +921,14 @@ class NeuralBachEngine:
 
             notes = self._generate_single_fugue_response(subject_notes, target_measures, temperature, refine_iters, stream_queue)
             eval_res = evaluate_composition_official(notes, include_jsymbolic=True)
-            sort_key = official_candidate_sort_key(eval_res)
+            sort_key = official_candidate_sort_key(eval_res, target_measures=target_measures)
 
             if best_key is None or sort_key < best_key:
                 best_key = sort_key
                 best_notes = notes
                 self.last_official_evaluation = eval_res
 
-            if sort_key[:3] == (0, 0, 0) and sort_key[4] <= 0.15:
+            if sort_key[:5] == (0, 0, 0, 0, 0) and sort_key[6] <= 0.15:
                 return notes
 
         return best_notes
@@ -1032,9 +1155,9 @@ class NeuralBachEngine:
             
         return self._fix_silence_gaps(notes, target_measures * 4.0)
 
-    def _generate_single_response(self, subject_notes, target_measures=16, temperature=0.8, refine_iters=3):
-        raw_key = "C" 
-        current_seq = [f"[KEY_{raw_key}]", "[TS_4/4]"]
+    def _generate_single_response(self, subject_notes, target_measures=16, temperature=0.8, refine_iters=3, key_hint=None):
+        key_token = self._resolve_key_token(key_hint)
+        current_seq = [key_token, "[TS_4/4]"]
         last_measure_idx = -1
         
         # 1. 고정된 주제 노트를 딕셔너리로 관리 (오프셋 정렬)
@@ -1113,13 +1236,21 @@ class NeuralBachEngine:
                     if short_dur_indices:
                         logits[0, -1, short_dur_indices] = -1e9
                         
+                # Real-time voice-leading mask (parallel 5ths/8ths, voice crossing, S-A/A-T <= 12)
+                self._apply_chorale_voice_leading_mask(
+                    logits[0, -1, :],
+                    current_seq,
+                    self.token_pitches,
+                    self.token_voices,
+                )
+
                 # Repetition Penalty
                 last_few_tokens = current_seq[-10:]
                 for tid in range(logits.shape[-1]):
                     tok = self.tokenizer.itos.get(tid, "")
                     if tok.startswith("[V") and tok in last_few_tokens:
                         logits[0, -1, tid] -= 5.0
-                    
+
                 probs = F.softmax(logits[:, -1, :] / temperature, dim=-1)
                 idx_next = torch.multinomial(probs, num_samples=1)
                 token = self.tokenizer.itos.get(idx_next.item(), "[UNK]")
@@ -1141,8 +1272,8 @@ class NeuralBachEngine:
                         curr_measure = int(off // 4)
                     except Exception: pass
                     
-            except Exception as e:
-                break
+            except Exception:
+                continue
  
         if refine_iters > 0:
             current_seq = self._refine_sequence(current_seq, refine_iters, temperature)
@@ -1198,7 +1329,15 @@ class NeuralBachEngine:
                 if curr_measure < target_measures - 1:
                     bad_dur_indices = [tid for tid, d in t_durations.items() if d >= 3.0]
                     if bad_dur_indices: logits[0, -1, bad_dur_indices] = -1e9
-                
+
+                if not use_fugue_model:
+                    self._apply_chorale_voice_leading_mask(
+                        logits[0, -1, :],
+                        current_seq,
+                        t_pitches,
+                        t_voices,
+                    )
+
                 probs = F.softmax(logits[:, -1, :] / temperature, dim=-1)
                 idx_next = torch.multinomial(probs, num_samples=1)
                 token = tokenizer.itos.get(idx_next.item(), "[UNK]")

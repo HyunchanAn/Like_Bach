@@ -486,6 +486,7 @@ def run_generation(
     temperature: float = 0.7,
     beats_per_bar: float = 4.0,
     force_neural: bool = False,
+    key_hint: str | None = None,
 ) -> list[dict[str, Any]]:
     """Run AI generation via FastAPI, local PyTorch neural engine, or Baroque counterpoint synthesizer."""
     if not subject_notes:
@@ -523,6 +524,7 @@ def run_generation(
                         subject_notes=subject_notes,
                         target_measures=target_measures,
                         temperature=temperature,
+                        key_hint=key_hint,
                     )
                     if notes:
                         return notes
@@ -635,6 +637,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             effective_measures = max(target_measures, subj_measures)
 
+        key_hint = parsed_doc.get("key_tonic") or None
         generated_notes = run_generation(
             subject_notes=subject_notes,
             mode=mode,
@@ -642,6 +645,7 @@ def main(argv: list[str] | None = None) -> int:
             temperature=temperature,
             beats_per_bar=beats_per_bar,
             force_neural=args.force_neural,
+            key_hint=key_hint,
         )
 
         if not generated_notes:

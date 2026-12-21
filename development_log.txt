@@ -232,3 +232,7 @@
 - 코랄 표준 길이(16마디) 20곡 추가 벤치마크 및 8마디 vs 16마디 비교 원인 분석 완료 (메인 워크스테이션)
   - 동일 문제지 20곡(261221_2229_test_choral)을 --mode chorale --measures 16으로 실행해 outputs_chorale_16m/(.nwc 20곡) 및 evaluation_summary_16m.{json,csv}를 생성함.
   - 핵심 발견: (1) 병행 5도+8도 합계가 8마디 평균 4.65건에서 16마디 평균 13.00건(2.80배)으로 초선형 급증함. (2) 상3성 1옥타브 간격 초과도 9.70회에서 22.85회(2.36배)로 급증함. (3) 8마디에서 조기 종료된 SONG15/SONG17이 16마디에서는 완주하고 반대로 SONG13이 3.0마디에서 종료됨 -> official_candidate_sort_key가 목표 마디 수 미달 검사 없이 절대 오류 건수(P5+P8)만 최소화하여 조기 종료된 짧은 후보를 최종 승자로 선별하는 구조적 결함을 확인함. (4) 전체 비교 분석을 reports/261221_2318_chorale_8m_vs_16m_comparison_report.md에 기록함.
+- 코랄 V4 대위법/완주/조성 가드 패치, 벡터화 최적화 및 16마디 20곡 재평가 완료 (메인 워크스테이션)
+  - src/v5/evaluator.py(official_candidate_sort_key에 목표 마디 수 미달 여부 최우선 반영 및 upperPartsWithinLimit 추가), src/v5/neural_engine.py(raw_key='C' 하드코딩 제거 및 _resolve_key_token 추가, 벡터화된 실시간 병행 5/8도/성부 교차/상3성 간격 로짓 마스킹 추가, 루프 예외 시 무음 break 방지), src/nwc/nwc_user_tool.py(key_tonic 전달)를 수정함.
+  - CUDA 단일 원소 인덱싱 병목을 인덱스 텐서 배치 업데이트로 벡터화하여 곡당 소요 시간을 약 130초에서 18.1초(수정 전과 동일 수준)로 복구함.
+  - 16마디 20곡 재평가 결과(outputs_chorale_16m_v2/): 조기 종료 0건(20/20 완주, 최저 15.8m), 병행 5도+8도 평균 13.00 -> 1.90(-85.4%, SONG06/SONG08/SONG12 0건 달성), 성부 교차 0.70 -> 0.05(19/20곡 0건), MGEval pitch_class_histogram OA 0.8668 -> 0.9168, pitch_range OA 0.8209 -> 0.9033 개선을 확인함. 단, 결합 토큰([V] P D) 구조에 대한 강한 음고 페널티의 부작용으로 MGEval avg_IOI OA(0.6942 -> 0.4826) 및 note_length_hist OA(0.6690 -> 0.3775)가 하락하고 상3성 간격 초과(22.50 -> 24.05)는 미개선됨을 확인하여 reports/261221_2338_chorale_16m_v2_guarded_comparison_report.md에 투명하게 기록함.

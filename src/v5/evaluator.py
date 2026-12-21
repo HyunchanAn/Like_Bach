@@ -499,27 +499,43 @@ def evaluate_composition_official(
         if vp:
             max_voice_span = max(max_voice_span, max(vp) - min(vp))
 
+    max_end = max(
+        (float(n.get("offset", 0.0)) + float(n.get("duration", 0.0)) for n in notes_list),
+        default=0.0,
+    )
+    total_measures = round(max_end / 4.0, 2)
+
     return {
         "music21_checker": m21_chk,
         "muspy_metrics": muspy_m,
         "jsymbolic_features": jsym_m,
         "max_single_voice_span_semitones": max_voice_span,
+        "total_measures": total_measures,
     }
 
 
 def official_candidate_sort_key(
     eval_result: Dict[str, Any],
-) -> Tuple[int, int, int, int, float]:
+    target_measures: Optional[int] = None,
+) -> Tuple[int, int, int, int, int, int, float]:
     """Return a lexicographical minimization key using ONLY official metrics.
 
     Order of priority (smaller is better, matching Bach corpus empirical ground truth):
-    1. Voice span violation (> 24 semitones in a single voice: 0 if valid, 1 if violated)
-    2. Official music21 parallel 5ths + parallel 8ths (`P5 + P8`, target = 0)
-    3. Official music21 voice crossings (`voiceCrossing`, target = 0)
-    4. Official music21 hidden 5ths + hidden 8ths + voice overlaps (`H5 + H8 + VO`)
-    5. L1 deviation from Bach Chorale corpus reference on official jSymbolic/MusPy ratios:
+    1. Target measure shortfall (0 if output meets target_measures - 0.5, else 1)
+    2. Voice span violation (> 24 semitones in a single voice: 0 if valid, 1 if violated)
+    3. Official music21 parallel 5ths + parallel 8ths (`P5 + P8`, target = 0)
+    4. Official music21 voice crossings (`voiceCrossing`, target = 0)
+    5. Official music21 upper-part spacing violations (`upperPartsWithinLimit`, S-A / A-T > 12)
+    6. Official music21 hidden 5ths + hidden 8ths + voice overlaps (`H5 + H8 + VO`)
+    7. L1 deviation from Bach Chorale corpus reference on official jSymbolic/MusPy ratios:
        `|scale_consistency - 0.945| + |stepwise_motion_ratio - 0.657| + melodic_tritones_ratio`
     """
+    actual_measures = float(eval_result.get("total_measures", 0.0))
+    length_shortfall = (
+        1
+        if (target_measures is not None and actual_measures < float(target_measures) - 0.5)
+        else 0
+    )
     span_violation = (
         1 if int(eval_result.get("max_single_voice_span_semitones", 0)) > 24 else 0
     )
@@ -528,10 +544,11 @@ def official_candidate_sort_key(
     jsym_m = eval_result.get("jsymbolic_features", {})
 
     if int(chk.get("harmonic_slices", 0)) == 0:
-        return (1, 9999, 9999, 9999, 999.0)
+        return (1, 1, 9999, 9999, 9999, 9999, 999.0)
 
     parallels = int(chk.get("parallel_fifths", 0)) + int(chk.get("parallel_octaves", 0))
     crossings = int(chk.get("voice_crossings", 0))
+    spacing_viols = int(chk.get("upper_parts_spacing_violations", 0))
     secondary_faults = (
         int(chk.get("hidden_fifths", 0))
         + int(chk.get("hidden_octaves", 0))
@@ -551,7 +568,15 @@ def official_candidate_sort_key(
     tritone_ratio = float(jsym_m.get("melodic_tritones_ratio", 0.0))
 
     corpus_l1_distance = round(scale_dev + stepwise_dev + tritone_ratio, 4)
-    return (span_violation, parallels, crossings, secondary_faults, corpus_l1_distance)
+    return (
+        length_shortfall,
+        span_violation,
+        parallels,
+        crossings,
+        spacing_viols,
+        secondary_faults,
+        corpus_l1_distance,
+    )
 
 
 def detect_parallel_intervals(
