@@ -490,7 +490,8 @@ class HybridFugueEngine:
             for v in range(1, 5):
                 current_seq.append(f"[VOICE_{v}]")
                 idx = torch.tensor([self.tokenizer.encode(current_seq)], dtype=torch.long, device=self.device)
-                
+                target_offset = m * 4.0
+
                 # Generate notes for this voice until it tries to start a new voice or bar
                 import time
                 start_time = time.time()

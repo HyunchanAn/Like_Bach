@@ -869,12 +869,17 @@ def repair_chorale_voice_leading(
                                 continue
                             if cand % 12 not in chord_pcs and abs(delta) > 2:
                                 continue
-                            # Check candidate creates no parallel 5th/8th with any active voice
+                            # Check candidate creates no parallel 5th/8th or harsh m2/M7 clash with any active voice
                             bad = False
                             for o_id in (1, 2, 3, 4):
-                                if o_id == v_id or o_id not in curr_slice or o_id not in prev_slice:
+                                if o_id == v_id or o_id not in curr_slice:
                                     continue
                                 po_curr = int(curr_slice[o_id]["pitch"])
+                                if abs(cand - po_curr) % 12 in (1, 11):
+                                    bad = True
+                                    break
+                                if o_id not in prev_slice:
+                                    continue
                                 po_prev = int(prev_slice[o_id]["pitch"])
                                 if po_curr == po_prev:
                                     continue

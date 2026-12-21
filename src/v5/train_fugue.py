@@ -146,19 +146,31 @@ def train():
     val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False)
     test_loader = DataLoader(test_dataset, batch_size=batch_size, shuffle=False)
 
+    pad_idx = tokenizer.stoi.get("[PAD]", 0)
+    dropout = float(os.environ.get("LIKE_BACH_DROPOUT", "0.1875"))
+    weight_decay = float(os.environ.get("LIKE_BACH_WD", "0.05"))
     model_scale = os.environ.get("LIKE_BACH_MODEL_SCALE", "small")
-    config = BachTransformerConfig(model_scale=model_scale, is_causal=True)
+    config = BachTransformerConfig(
+        model_scale=model_scale,
+        dropout=dropout,
+        ignore_index=pad_idx,
+        is_causal=True,
+    )
     model = UnifiedTransformerV5(
         vocab_size=tokenizer.vocab_size, device=device, config=config
     ).to(device)
 
     num_params = sum(p.numel() for p in model.parameters())
-    print(f"Model scale={model_scale}, total parameters={num_params:,}", flush=True)
+    print(
+        f"Model scale={model_scale}, total parameters={num_params:,}, "
+        f"ignore_index={pad_idx} ([PAD]), dropout={dropout}, weight_decay={weight_decay}",
+        flush=True,
+    )
 
     save_path = "data/processed/v5/fugue_model_v5.pt"
     lr = float(os.environ.get("LIKE_BACH_LR", "3e-4"))
     epochs = int(os.environ.get("LIKE_BACH_EPOCHS", "15"))
-    optimizer = optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
+    optimizer = optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
     scheduler = optim.lr_scheduler.CosineAnnealingLR(
         optimizer, T_max=max(1, epochs), eta_min=lr * 0.1
     )
@@ -223,6 +235,9 @@ def train():
         "model_scale": model_scale,
         "parameters": num_params,
         "vocab_size": tokenizer.vocab_size,
+        "ignore_index": pad_idx,
+        "dropout": dropout,
+        "weight_decay": weight_decay,
         "block_size": BLOCK_SIZE,
         "batch_size": batch_size,
         "learning_rate": lr,
