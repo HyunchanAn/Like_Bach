@@ -762,6 +762,152 @@ def evaluate_fugue_structure(
     }
 
 
+def evaluate_fugue_v6_form(
+    notes_list: Sequence[Dict[str, Any]],
+    subject_notes: Sequence[Dict[str, Any]],
+    cs1_notes: Optional[Sequence[Dict[str, Any]]] = None,
+    beats_per_bar: float = 4.0,
+) -> Dict[str, Any]:
+    """Comprehensive formal evaluation for 32-measure 4-voice Fugue V6 outputs.
+
+    Checks:
+    - countersubject_reuse_count: interval-contour matches of CS1 after its first appearance
+    - episode_sequence_score: adjacent-bar diatonic/contour similarity inside Episodes
+    - stretto_overlap_count: overlapping Subject entries starting < subject_len apart
+    - dominant_pedal_present: Bass holds a single pitch across >= 2 consecutive bars before cadence
+    - harsh_m2_M7_ratio: fraction of simultaneous voice pairs forming m2/M7
+    - asynchronous_onset_ratio: fraction of attack points where < 4 voices attack simultaneously
+    """
+    base = evaluate_fugue_structure(notes_list, subject_notes, beats_per_bar=beats_per_bar)
+    valid = [n for n in notes_list if float(n.get("duration", 0.0)) > 0.001]
+    if not valid or not subject_notes:
+        base.update({
+            "countersubject_reuse_count": 0,
+            "episode_sequence_score": 0.0,
+            "stretto_overlap_count": 0,
+            "dominant_pedal_present": False,
+            "harsh_m2_M7_ratio": 0.0,
+            "asynchronous_onset_ratio": 0.0,
+        })
+        return base
+
+    subj_sorted = sorted(subject_notes, key=lambda x: float(x.get("offset", 0.0)))
+    subj_end = max(float(n["offset"]) + float(n["duration"]) for n in subj_sorted)
+    subj_m = max(1, int((subj_end + beats_per_bar - 0.05) // beats_per_bar))
+    subj_beats = float(subj_m) * beats_per_bar
+
+    # 1. Countersubject reuse (interval sign contour of length 4 after m4)
+    cs_reuse = 0
+    if cs1_notes and len(cs1_notes) >= 4:
+        cs_sorted = sorted(cs1_notes, key=lambda x: float(x.get("offset", 0.0)))
+        cs_p = [int(n["pitch"]) for n in cs_sorted]
+        k = min(4, len(cs_p) - 1)
+        cs_contour = tuple(1 if cs_p[i + 1] > cs_p[i] else (-1 if cs_p[i + 1] < cs_p[i] else 0) for i in range(k))
+        for v_id in (1, 2, 3, 4):
+            vn = sorted(
+                [n for n in valid if int(n["voice"]) == v_id and float(n["offset"]) >= 2.0 * subj_beats - 0.05],
+                key=lambda x: float(x["offset"]),
+            )
+            vp = [int(n["pitch"]) for n in vn]
+            vc = [1 if vp[i + 1] > vp[i] else (-1 if vp[i + 1] < vp[i] else 0) for i in range(max(0, len(vp) - 1))]
+            i = 0
+            while i <= len(vc) - k:
+                if tuple(vc[i : i + k]) == cs_contour:
+                    cs_reuse += 1
+                    i += k
+                else:
+                    i += 1
+
+    # 2. Episode sequence score (m9..12 and m17..20 contour repetition in lead voices)
+    def _bar_contour(voice_id: int, bar_idx: int) -> Tuple[int, ...]:
+        s_off = bar_idx * beats_per_bar
+        e_off = s_off + beats_per_bar
+        bn = sorted([n for n in valid if int(n["voice"]) == voice_id and s_off - 0.01 <= float(n["offset"]) < e_off - 0.01], key=lambda x: float(x["offset"]))
+        bp = [int(n["pitch"]) for n in bn]
+        return tuple(1 if bp[i + 1] > bp[i] else (-1 if bp[i + 1] < bp[i] else 0) for i in range(max(0, len(bp) - 1)))
+
+    ep_matches = 0
+    ep_pairs = 0
+    for ep_start_bar in (4 * subj_m, 8 * subj_m):
+        for offset_b in range(0, 2 * subj_m - 1):
+            c1 = _bar_contour(1 if (offset_b % 2 == 0) else 2, ep_start_bar + offset_b)
+            c2 = _bar_contour(2 if (offset_b % 2 == 0) else 1, ep_start_bar + offset_b + 1)
+            if c1 and c2:
+                ep_pairs += 1
+                min_l = min(len(c1), len(c2))
+                same = sum(1 for a, b in zip(c1[:min_l], c2[:min_l]) if a == b)
+                if min_l > 0 and same / min_l >= 0.65:
+                    ep_matches += 1
+    ep_score = round(ep_matches / ep_pairs, 4) if ep_pairs > 0 else 0.0
+
+    # 3. Stretto overlap count (entries whose start differs by < subj_beats across distinct voices)
+    subj_p = [int(n["pitch"]) for n in subj_sorted]
+    m_len = min(4, max(0, len(subj_p) - 1))
+    entry_starts: List[Tuple[float, int]] = []
+    if m_len >= 2:
+        t_contour = tuple(1 if subj_p[i + 1] > subj_p[i] else (-1 if subj_p[i + 1] < subj_p[i] else 0) for i in range(m_len))
+        for v_id in (1, 2, 3, 4):
+            vn = sorted([n for n in valid if int(n["voice"]) == v_id], key=lambda x: float(x["offset"]))
+            vp = [int(n["pitch"]) for n in vn]
+            vc = [1 if vp[i + 1] > vp[i] else (-1 if vp[i + 1] < vp[i] else 0) for i in range(max(0, len(vp) - 1))]
+            i = 0
+            while i <= len(vc) - m_len:
+                if tuple(vc[i : i + m_len]) == t_contour:
+                    entry_starts.append((float(vn[i]["offset"]), v_id))
+                    i += m_len
+                else:
+                    i += 1
+    entry_starts.sort()
+    stretto_overlaps = 0
+    for idx in range(1, len(entry_starts)):
+        t_prev, v_prev = entry_starts[idx - 1]
+        t_curr, v_curr = entry_starts[idx]
+        if v_curr != v_prev and 0.5 <= (t_curr - t_prev) < subj_beats - 0.1:
+            stretto_overlaps += 1
+
+    # 4. Dominant pedal check (Bass holds same pitch >= 2 consecutive bars before final bar)
+    max_end = max(float(n["offset"]) + float(n["duration"]) for n in valid)
+    total_bars = int(round(max_end / beats_per_bar))
+    pedal_present = False
+    bass_tail = [
+        n for n in valid
+        if int(n["voice"]) == 4 and float(n["offset"]) >= max(0, total_bars - 6) * beats_per_bar
+        and float(n["offset"]) < (total_bars - 1) * beats_per_bar
+    ]
+    if len(bass_tail) >= 2:
+        from collections import Counter
+        p_counts = Counter(int(n["pitch"]) for n in bass_tail if float(n["duration"]) >= beats_per_bar * 0.9)
+        if p_counts and p_counts.most_common(1)[0][1] >= 2:
+            pedal_present = True
+
+    # 5. Harsh m2/M7 ratio & Asynchronous Onset Ratio
+    offs = sorted({round(float(n["offset"]), 3) for n in valid})
+    bad_pairs = tot_pairs = 0
+    async_count = 0
+    for off in offs:
+        atk_voices = {int(n["voice"]) for n in valid if abs(float(n["offset"]) - off) < 0.01}
+        if len(atk_voices) < 4:
+            async_count += 1
+        ps = [int(n["pitch"]) for n in valid if float(n["offset"]) - 0.001 <= off < float(n["offset"]) + float(n["duration"]) - 0.001]
+        for i in range(len(ps)):
+            for j in range(i + 1, len(ps)):
+                tot_pairs += 1
+                if abs(ps[i] - ps[j]) % 12 in (1, 11):
+                    bad_pairs += 1
+    hd_ratio = round(bad_pairs / max(1, tot_pairs), 4)
+    aor = round(async_count / max(1, len(offs)), 4)
+
+    base.update({
+        "countersubject_reuse_count": cs_reuse,
+        "episode_sequence_score": ep_score,
+        "stretto_overlap_count": stretto_overlaps,
+        "dominant_pedal_present": pedal_present,
+        "harsh_m2_M7_ratio": hd_ratio,
+        "asynchronous_onset_ratio": aor,
+    })
+    return base
+
+
 def repair_chorale_voice_leading(
     notes_list: Sequence[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:

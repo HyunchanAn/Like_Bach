@@ -255,3 +255,8 @@
   - [푸가 구조 실험 (exp/v5.3-fugue-formal-structure, e6bc33b)]: 전개부 중간 주제 진입(Middle Entry) 앵커링, 반진행/사진행 V->I 정격종지(S: 7->1, A: 2->3, T: 5->5, B: 5->1), 상3성 간격 검사 추가 -> ReEntry 0.00 -> 0.85(17/20곡), Cadence 0.33 -> 1.00(20/20곡), P5+P8=0.40, ContEmpty=1.4%(-90.1% vs V5.1), Spc=16.75 달성.
   - [코랄 절제 실험 (exp/v5.3-chorale-rhythm-optimal, e1cf3a5)]: 5파전 비교에서 Point B(cross=10, par=5, space=0 + BUG-4 보정기)가 파레토 최적으로 선정됨 -> P5+P8 13.00 -> 0.15(-98.8%, 17/20곡 0건), VC 0.00(20/20곡 0건), HD 1.86%(Baseline 2.03% 이하), IOI_OA 0.5586(v3 대비 +0.0832 회복).
   - [통합 및 보고서]: 두 승리 브랜치를 release/v5.3-candidate에 충돌 없이 병합하고 모든 브랜치를 원격 보존 푸시함. 최종 토너먼트 보고서를 reports/261222_0115_v5.3_multi_branch_audit_and_tournament_report.md에 기록함.
+- 푸가 V6(32마디 6단계 형식 대위법) 구현, 20곡 정량 평가 및 검증 완료 (메인 워크스테이션)
+  - [설계 및 브랜치]: feature/fugue-v6-formal 브랜치에서 plans_replies_walkthrough/261222_0950_fugue_v6_formal_counterpoint_architecture_design.md 확정(32마디 표준 길이, Rule-Skeleton 선행 구조).
+  - [엔진 및 평가기]: src/v5/fugue_v6_engine.py(FugueV6Engine: m1~8 제시부, m9~12 간주구1, m13~16 중간진입, m17~20 간주구2, m21~26 스트레토, m27~32 속음 페달 및 정격종지)를 신설하고 src/v5/evaluator.py에 evaluate_fugue_v6_form(CS1 재사용, 간주구 동형진행, 스트레토 중첩, 속음 페달, harsh m2/M7, AOR)을 추가함. tests/test_fugue_v6.py 단위 테스트 추가.
+  - [검증 및 20곡 벤치마크]: ruff check .(All checks passed!) 및 pytest -q(15 passed in 10.00s) 통과. 20곡 32마디 평가(outputs_fugue_v6_32m/, nwc-conv.exe 오류 0건): 평균 길이 32.0마디, harsh m2/M7 4.27% -> 1.57%(코랄 1.86% 이하), AOR 0.884, ContPoly 3.11, ContEmpty 0.00%, CS1 재사용 17.55, 간주구 동형진행 0.95(17/20곡 1.00), 스트레토 중첩 11.65, 속음 페달 100%, 정격종지 1.00(20/20곡), P5=1.55 / P8=2.50 / VC=1.70(추가 보정 대상), 평균 생성 시간 0.05s(기존 대비 약 160배 고속화).
+  - [보고서]: reports/261222_1025_fugue_v6_32m_20_score_benchmark_report.md 작성 완료.
