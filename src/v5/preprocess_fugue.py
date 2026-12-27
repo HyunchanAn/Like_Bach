@@ -64,16 +64,26 @@ def get_voice_tessitura_limit(v_num, total_voices=4):
         }.get(v_num, (0, 127))
 
 
-def is_valid_tessitura(bars_dict, num_voices):
-    tolerance = 4
+def is_valid_tessitura(bars_dict, num_voices, max_outlier_ratio=0.05):
+    """Validate polyphonic keyboard tessitura without discarding entire Bach fugues
+    for a handful of transient register excursions.
+    """
+    tolerance = 10
+    total_notes = 0
+    outliers = 0
     for _bar_num, voices in bars_dict.items():
         for v_num, elements in voices.items():
             min_p, max_p = get_voice_tessitura_limit(v_num, num_voices)
             for _off, pitch_val, _dur, type_ in elements:
                 if type_ == "NOTE":
-                    if pitch_val < min_p - tolerance or pitch_val > max_p + tolerance:
+                    total_notes += 1
+                    if pitch_val < 24 or pitch_val > 96:
                         return False
-    return True
+                    if pitch_val < min_p - tolerance or pitch_val > max_p + tolerance:
+                        outliers += 1
+    if total_notes == 0:
+        return False
+    return (outliers / total_notes) <= max_outlier_ratio
 
 
 def swap_voices(bars_dict, vA, vB):

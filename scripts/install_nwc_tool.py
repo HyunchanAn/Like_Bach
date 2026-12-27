@@ -59,9 +59,12 @@ def build_tool_definitions(python_exe: str, script_path: str) -> dict[str, str]:
         "Like Bach: 4-Voice Fugue (Full Score)": (
             f"'5,{base_cmd} --mode fugue --measures 8'"
         ),
+        "Like Bach: 4-Voice Fugue V6 (32m)": (
+            f"'5,{base_cmd} --mode fugue --engine v6 --measures 32'"
+        ),
         "Like Bach: Custom Generator (Prompt)": (
             f"'5,{base_cmd} "
-            f"--mode <PROMPT:Generation Mode:=|Fugue|Chorale> "
+            f"--mode <PROMPT:Generation Mode:=|Fugue-V6|Fugue|Chorale> "
             f"--measures <PROMPT:Target Measures:=#[4,64]> "
             f"--temp <PROMPT:Temperature:=|0.7|0.55|0.8|0.9>'"
         ),

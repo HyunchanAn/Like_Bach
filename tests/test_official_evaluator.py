@@ -13,10 +13,12 @@ from src.v5.evaluator import (  # noqa: E402
     compute_muspy_official_metrics,
     detect_parallel_intervals,
     evaluate_composition_official,
+    evaluate_fugue_structure,
     evaluate_measure,
     extract_jsymbolic_official_features,
     extract_mgeval_features,
     official_candidate_sort_key,
+    repair_chorale_voice_leading,
     run_music21_counterpoint_checker,
 )
 
@@ -119,3 +121,59 @@ def test_mgeval_and_muspy_metrics():
     oa_kld = compute_mgeval_oa_kld(intra, inter)
     assert 0.5 <= oa_kld["overlapping_area"] <= 1.0
     assert oa_kld["kld"] >= 0.0
+
+
+def test_repair_chorale_voice_leading_preserves_rhythm_and_fixes_spacing():
+    # S=A5(81), A=C4(60) -> spacing 21 semitones (>12); T=E3(52), B=C3(48)
+    bad = [
+        {"pitch": 81, "duration": 1.0, "offset": 0.0, "voice": 1},
+        {"pitch": 60, "duration": 1.0, "offset": 0.0, "voice": 2},
+        {"pitch": 52, "duration": 1.0, "offset": 0.0, "voice": 3},
+        {"pitch": 48, "duration": 1.0, "offset": 0.0, "voice": 4},
+        {"pitch": 79, "duration": 1.0, "offset": 1.0, "voice": 1},
+        {"pitch": 62, "duration": 1.0, "offset": 1.0, "voice": 2},
+        {"pitch": 55, "duration": 1.0, "offset": 1.0, "voice": 3},
+        {"pitch": 48, "duration": 1.0, "offset": 1.0, "voice": 4},
+    ]
+    repaired = repair_chorale_voice_leading(bad)
+    # Rhythm and Soprano melody must be strictly unchanged
+    for a, b in zip(bad, repaired):
+        assert a["offset"] == b["offset"]
+        assert a["duration"] == b["duration"]
+        assert a["voice"] == b["voice"]
+        if a["voice"] == 1:
+            assert a["pitch"] == b["pitch"]
+    before_chk = run_music21_counterpoint_checker(bad)
+    after_chk = run_music21_counterpoint_checker(repaired)
+    assert after_chk["upper_parts_spacing_violations"] <= before_chk["upper_parts_spacing_violations"]
+
+
+def test_evaluate_fugue_structure_detects_reentry_and_cadence():
+    subject = [
+        {"pitch": 60, "duration": 1.0, "offset": 0.0, "voice": 1},
+        {"pitch": 62, "duration": 1.0, "offset": 1.0, "voice": 1},
+        {"pitch": 64, "duration": 1.0, "offset": 2.0, "voice": 1},
+        {"pitch": 67, "duration": 1.0, "offset": 3.0, "voice": 1},
+    ]
+    # 1-bar subject -> Exposition is m1..m4 (offsets 0..16), Continuation starts at 16
+    fugue_notes = list(subject) + [
+        {"pitch": 55, "duration": 1.0, "offset": 4.0, "voice": 2},
+        {"pitch": 48, "duration": 1.0, "offset": 8.0, "voice": 3},
+        {"pitch": 43, "duration": 1.0, "offset": 12.0, "voice": 4},
+        # Exact transposed subject reentry in V1 at offset 16 (+7 semitones: G4 A4 B4 D5)
+        {"pitch": 67, "duration": 1.0, "offset": 16.0, "voice": 1},
+        {"pitch": 69, "duration": 1.0, "offset": 17.0, "voice": 1},
+        {"pitch": 71, "duration": 1.0, "offset": 18.0, "voice": 1},
+        {"pitch": 74, "duration": 1.0, "offset": 19.0, "voice": 1},
+        # Authentic V->I bass cadence at end (G2=43 -> C3=48) with consonant C major chord
+        {"pitch": 43, "duration": 1.0, "offset": 19.0, "voice": 4},
+        {"pitch": 48, "duration": 1.0, "offset": 20.0, "voice": 4},
+        {"pitch": 72, "duration": 1.0, "offset": 20.0, "voice": 1},
+        {"pitch": 64, "duration": 1.0, "offset": 20.0, "voice": 2},
+        {"pitch": 55, "duration": 1.0, "offset": 20.0, "voice": 3},
+    ]
+    metrics = evaluate_fugue_structure(fugue_notes, subject)
+    assert metrics["exposition_voice_coverage"] == 1.0
+    assert metrics["subject_reentry_count"] >= 1
+    assert metrics["final_cadence_score"] == 1.0
+

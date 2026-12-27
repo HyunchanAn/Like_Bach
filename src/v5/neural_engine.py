@@ -6,7 +6,12 @@ import sys
 
 sys.path.append(os.getcwd())
 from src.v5.models import UnifiedTransformerV5, BLOCK_SIZE
-from src.v5.evaluator import evaluate_composition_official, official_candidate_sort_key
+from src.v5.evaluator import (
+    evaluate_composition_official,
+    evaluate_fugue_structure,
+    official_candidate_sort_key,
+    repair_chorale_voice_leading,
+)
 
 from src.v4.models import BachTransformer, BachTokenizer
 import src.v4.models as models
@@ -179,10 +184,14 @@ class HybridFugueEngine:
                     if p >= other_p: 
                         is_absolute_violator = True
                         break
+                    if voice in (2, 3) and (voice - other_v) == 1 and (other_p - p) > 12:
+                        is_violator = True
                 elif other_v > voice: 
                     if p <= other_p: 
                         is_absolute_violator = True
                         break
+                    if other_v in (2, 3) and (other_v - voice) == 1 and (p - other_p) > 12:
+                        is_violator = True
                         
             if is_absolute_violator:
                 absolute_violators.add(tid)
@@ -247,7 +256,7 @@ class HybridFugueEngine:
                 masked_logits[0, rest_tid] = -1e9
 
         if rest_tid is not None and masked_logits[0, rest_tid] > -1e8:
-            masked_logits[0, rest_tid] -= 3.5
+            masked_logits[0, rest_tid] -= 5.5
 
         if not expecting_duration:
             num_active_pitches = sum([1 for tid in self.token_pitches if masked_logits[0, tid] > -1e8])
@@ -260,6 +269,37 @@ class HybridFugueEngine:
 
     @torch.no_grad()
     def generate_fugue(self, subject_notes, target_measures=16, temperature=0.55, refine_iters=3, stream_queue=None):
+        if not subject_notes:
+            self.last_official_evaluation = evaluate_composition_official([], include_jsymbolic=False)
+            return []
+        max_attempts = 1 if stream_queue is not None else int(os.environ.get("LIKE_BACH_FUGUE_ATTEMPTS", "3"))
+        best_notes = None
+        best_key = None
+        for attempt in range(max_attempts):
+            cand = self._generate_fugue_once(
+                subject_notes,
+                target_measures=target_measures,
+                temperature=temperature,
+                refine_iters=refine_iters,
+                stream_queue=stream_queue if attempt == 0 else None,
+            )
+            eval_res = evaluate_composition_official(cand, include_jsymbolic=True)
+            fstruct = evaluate_fugue_structure(cand, subject_notes)
+            eval_res["fugue_structure"] = fstruct
+            skey = official_candidate_sort_key(eval_res, target_measures=target_measures)
+            # Combine empty-beat penalty with official counterpoint key
+            empty_pen = 1 if fstruct["cont_empty_beat_rate"] > 0.15 else 0
+            combined_key = (skey[0], skey[1], empty_pen, skey[2], skey[3], skey[4], skey[5], skey[6])
+            if best_key is None or combined_key < best_key:
+                best_key = combined_key
+                best_notes = cand
+                self.last_official_evaluation = eval_res
+            if combined_key[:5] == (0, 0, 0, 0, 0):
+                return cand
+        return best_notes
+
+    @torch.no_grad()
+    def _generate_fugue_once(self, subject_notes, target_measures=16, temperature=0.55, refine_iters=3, stream_queue=None):
         import random
         if not subject_notes:
             return []
@@ -451,10 +491,98 @@ class HybridFugueEngine:
             debug_data_cont = {str(m): [f"=== Measure {m} Generation Start (Retry: {measure_retries.get(m, 0)}) ===", "AI 자유 대위법 전개 중..."]}
             measure_failed = False
             
+            # Determine formal Middle Entry anchor (first measure after Exposition, transposed -5/+7/0 to fit range)
+            middle_entry_start_m = end_m_exp + 1
+            middle_entry_end_m = min(target_measures - 2, middle_entry_start_m + subject_measures - 1)
+            middle_entry_voice = 1 if (m % 2 == 1 or subject_measures >= 1) else 2
+            use_middle_entry = (
+                os.environ.get("LIKE_BACH_FUGUE_MIDDLE_ENTRY", "1") != "0"
+                and target_measures >= end_m_exp + subject_measures + 2
+                and middle_entry_start_m <= m <= middle_entry_end_m
+            )
+            use_final_cadence = (
+                os.environ.get("LIKE_BACH_FUGUE_CADENCE", "1") != "0"
+                and m == target_measures
+            )
+
+            # Infer tonic pitch class from first subject note (reliable Baroque opening pitch)
+            subj_tonic_pc = int(subject_notes[0]["pitch"]) % 12 if subject_notes else 0
+            subj_dom_pc = (subj_tonic_pc + 7) % 12
+
             for v in range(1, 5):
                 current_seq.append(f"[VOICE_{v}]")
+
+                # A. Formal Middle Entry in Continuation (Voice 1 restated in Tonic or Dominant/Subdominant)
+                if use_middle_entry and v == middle_entry_voice:
+                    start_beat = (m - middle_entry_start_m) * 4.0
+                    end_beat = start_beat + 4.0
+                    notes_in_m = [
+                        n for n in subject_notes
+                        if n["offset"] < end_beat and n["offset"] + n["duration"] > start_beat
+                    ]
+                    if notes_in_m:
+                        # Choose transposition (+5 subdominant / -7 dominant / 0 tonic) keeping Soprano within C4..A5
+                        best_trans = 0
+                        for cand_t in (-5, 5, -7, 0):
+                            ps = [int(n["pitch"]) + cand_t for n in notes_in_m]
+                            if min(ps) >= 60 and max(ps) <= 81:
+                                best_trans = cand_t
+                                break
+                        curr_b = start_beat
+                        for n in sorted(notes_in_m, key=lambda x: x["offset"]):
+                            if n["offset"] > curr_b:
+                                current_seq.extend(["[REST]", f"D{round(n['offset'] - curr_b, 3)}"])
+                                curr_b = n["offset"]
+                            ns = max(n["offset"], start_beat)
+                            ne = min(n["offset"] + n["duration"], end_beat)
+                            nd = ne - ns
+                            if nd > 0:
+                                p_val = max(60, min(81, int(n["pitch"]) + best_trans))
+                                current_seq.extend([f"P{p_val}", f"D{round(nd, 3)}"])
+                                curr_b += nd
+                                last_pitches[v] = p_val
+                        if curr_b < end_beat:
+                            current_seq.extend(["[REST]", f"D{round(end_beat - curr_b, 3)}"])
+                        continue
+
+                # B. Authentic Final Cadence (V -> I) on final measure
+                if use_final_cadence:
+                    # Determine major vs minor tonic triad from subject pitch classes
+                    subj_pcs = {int(n["pitch"]) % 12 for n in subject_notes}
+                    is_minor_mode = ((subj_tonic_pc + 3) % 12 in subj_pcs) and ((subj_tonic_pc + 4) % 12 not in subj_pcs)
+                    # Beats 0..2: Dominant (V); Beats 2..4: Tonic (I) with consonant spacing
+                    def _nearest_in_range(pc, lo, hi, target):
+                        cands = [p for p in range(lo, hi + 1) if p % 12 == pc]
+                        if not cands:
+                            return target
+                        return min(cands, key=lambda p: abs(p - target))
+
+                    if v == 4:
+                        # Bass: V (5) -> I (1)
+                        p_dom = _nearest_in_range(subj_dom_pc, 40, 52, 43)
+                        p_ton = _nearest_in_range(subj_tonic_pc, 40, 55, p_dom + 5 if p_dom + 5 <= 55 else p_dom - 7)
+                        if (p_ton - p_dom) % 12 != 5:
+                            p_ton = _nearest_in_range(subj_tonic_pc, 40, 58, p_dom + 5)
+                    elif v == 3:
+                        # Tenor: common tone 5 -> 5 (oblique motion, zero parallels)
+                        p_dom = _nearest_in_range(subj_dom_pc, 50, 62, 55)
+                        p_ton = p_dom
+                    elif v == 2:
+                        # Alto: 2 -> 3 (stepwise resolution into tonic 3rd)
+                        p_dom = _nearest_in_range((subj_tonic_pc + 2) % 12, 57, 68, 62)
+                        p_ton = p_dom + (1 if is_minor_mode else 2)
+                    else:
+                        # Soprano: leading tone 7 -> 1 (classic authentic resolution)
+                        p_ton = _nearest_in_range(subj_tonic_pc, 66, 79, 72)
+                        p_dom = p_ton - 1
+
+                    current_seq.extend([f"P{p_dom}", "D2.0", f"P{p_ton}", "D2.0"])
+                    last_pitches[v] = p_ton
+                    continue
+
                 idx = torch.tensor([self.tokenizer.encode(current_seq)], dtype=torch.long, device=self.device)
-                
+                target_offset = m * 4.0
+
                 # Generate notes for this voice until it tries to start a new voice or bar
                 import time
                 start_time = time.time()
@@ -556,7 +684,6 @@ class HybridFugueEngine:
                 
         # Write the final debug document to disk
         try:
-            import os
             import datetime
             os.makedirs("debug_logs", exist_ok=True)
             timestamp = datetime.datetime.now().strftime("%Y-%m-%d-%H-%M")
@@ -867,12 +994,15 @@ class NeuralBachEngine:
                             parallel_ids.append(tid)
                             break
 
+        cross_pen = float(os.environ.get("LIKE_BACH_CROSS_PEN", "10.0"))
+        space_pen = float(os.environ.get("LIKE_BACH_SPACE_PEN", "0.0"))
+        par_pen = float(os.environ.get("LIKE_BACH_PAR_PEN", "5.0"))
         if cross_ids:
-            logits_1d[torch.tensor(cross_ids, dtype=torch.long, device=logits_1d.device)] -= 25.0
+            logits_1d[torch.tensor(cross_ids, dtype=torch.long, device=logits_1d.device)] -= cross_pen
         if spacing_ids:
-            logits_1d[torch.tensor(spacing_ids, dtype=torch.long, device=logits_1d.device)] -= 14.0
+            logits_1d[torch.tensor(spacing_ids, dtype=torch.long, device=logits_1d.device)] -= space_pen
         if parallel_ids:
-            logits_1d[torch.tensor(parallel_ids, dtype=torch.long, device=logits_1d.device)] -= 18.0
+            logits_1d[torch.tensor(parallel_ids, dtype=torch.long, device=logits_1d.device)] -= par_pen
 
 
     @torch.no_grad()
@@ -892,6 +1022,8 @@ class NeuralBachEngine:
                 refine_iters,
                 key_hint=key_hint,
             )
+            if os.environ.get("LIKE_BACH_CHORALE_REPAIR", "1") != "0":
+                notes = repair_chorale_voice_leading(notes)
             eval_res = evaluate_composition_official(notes, include_jsymbolic=True)
             sort_key = official_candidate_sort_key(eval_res, target_measures=target_measures)
 
