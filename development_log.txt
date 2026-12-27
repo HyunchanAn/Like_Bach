@@ -260,3 +260,8 @@
   - [엔진 및 평가기]: src/v5/fugue_v6_engine.py(FugueV6Engine: m1~8 제시부, m9~12 간주구1, m13~16 중간진입, m17~20 간주구2, m21~26 스트레토, m27~32 속음 페달 및 정격종지)를 신설하고 src/v5/evaluator.py에 evaluate_fugue_v6_form(CS1 재사용, 간주구 동형진행, 스트레토 중첩, 속음 페달, harsh m2/M7, AOR)을 추가함. tests/test_fugue_v6.py 단위 테스트 추가.
   - [검증 및 20곡 벤치마크]: ruff check .(All checks passed!) 및 pytest -q(15 passed in 10.00s) 통과. 20곡 32마디 평가(outputs_fugue_v6_32m/, nwc-conv.exe 오류 0건): 평균 길이 32.0마디, harsh m2/M7 4.27% -> 1.57%(코랄 1.86% 이하), AOR 0.884, ContPoly 3.11, ContEmpty 0.00%, CS1 재사용 17.55, 간주구 동형진행 0.95(17/20곡 1.00), 스트레토 중첩 11.65, 속음 페달 100%, 정격종지 1.00(20/20곡), P5=1.55 / P8=2.50 / VC=1.70(추가 보정 대상), 평균 생성 시간 0.05s(기존 대비 약 160배 고속화).
   - [보고서]: reports/261222_1025_fugue_v6_32m_20_score_benchmark_report.md 작성 완료.
+- 푸가 V6 성부 미세 보정기(P5/P8/VC) 추가 및 NWC 2.75 User Tool 연동 완료 (메인 워크스테이션)
+  - [미세 보정기]: src/v5/fugue_v6_engine.py 내 repair_voice_leading(지속시간/리듬 보존, 종지 마디 보호, harsh m2/M7 차단, 최대 3패스) 추가.
+  - [NWC 연동]: src/nwc/nwc_user_tool.py(--engine v5|v6 옵션 및 Fugue-V6 모드 지원) 및 scripts/install_nwc_tool.py(Like Bach: 4-Voice Fugue V6 (32m) 메뉴 등록) 업데이트 및 로컬 NWC2 재등록 완료.
+  - [20곡 종단간 재평가(outputs_fugue_v6_32m_repaired/, nwc-conv.exe 변환 오류 0건)]: 평균 P5 1.55 -> 0.25(-83.9%, 16/20곡 0건), P8 2.50 -> 0.70(-72.0%, 11/20곡 0건), VC 1.70 -> 0.10(-94.1%, 19/20곡 0건), HD 1.57% -> 1.53%, AOR 0.884, CS 16.55, Ep 0.97, Str 10.50, Ped 100%. 7/20곡(SONG2, SONG3, SONG5, SONG8, SONG12, SONG13, SONG16)에서 P5=P8=VC=0 달성. 총 20곡 변환+생성+평가 5.46초(0.27s/곡).
+  - [검증]: ruff check .(All checks passed!) 및 pytest -q(15 passed in 11.48s) 통과.

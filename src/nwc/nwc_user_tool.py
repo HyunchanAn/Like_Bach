@@ -487,10 +487,24 @@ def run_generation(
     beats_per_bar: float = 4.0,
     force_neural: bool = False,
     key_hint: str | None = None,
+    engine_version: str = "v5",
 ) -> list[dict[str, Any]]:
-    """Run AI generation via FastAPI, local PyTorch neural engine, or Baroque counterpoint synthesizer."""
+    """Run AI generation via Fugue V6, FastAPI, local PyTorch neural engine, or Baroque fallback."""
     if not subject_notes:
         return []
+
+    # 0. Dedicated 32-measure formal 6-section Fugue V6 engine
+    if mode == "fugue" and engine_version == "v6":
+        from src.v5.fugue_v6_engine import FugueV6Engine
+
+        v6_engine = FugueV6Engine()
+        v6_notes, _ = v6_engine.generate_fugue(
+            subject_notes=subject_notes,
+            target_measures=max(32, target_measures),
+            beats_per_bar=beats_per_bar,
+        )
+        if v6_notes:
+            return v6_notes
 
     # 1. Try running FastAPI server first for zero-latency warm inference
     api_notes = _try_api_generate(subject_notes, mode, target_measures, temperature)
@@ -595,10 +609,21 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Force running the PyTorch Transformer model even without trained weights",
     )
+    parser.add_argument(
+        "--engine",
+        type=str,
+        default="v5",
+        choices=["v5", "v6"],
+        help="Fugue engine version: v5 (neural hybrid) or v6 (32m formal counterpoint)",
+    )
 
     args = parser.parse_args(argv)
     mode = args.mode.strip().lower()
-    if "fugue" in mode:
+    engine_version = args.engine.strip().lower()
+    if "v6" in mode:
+        mode = "fugue"
+        engine_version = "v6"
+    elif "fugue" in mode:
         mode = "fugue"
     else:
         mode = "chorale"
@@ -633,7 +658,8 @@ def main(argv: list[str] | None = None) -> int:
         subj_measures = max(1, int((subj_end + beats_per_bar - 0.05) // beats_per_bar))
 
         if mode == "fugue":
-            effective_measures = max(target_measures, 4 * subj_measures)
+            min_m = 32 if engine_version == "v6" else 4 * subj_measures
+            effective_measures = max(target_measures, min_m)
         else:
             effective_measures = max(target_measures, subj_measures)
 
@@ -646,6 +672,7 @@ def main(argv: list[str] | None = None) -> int:
             beats_per_bar=beats_per_bar,
             force_neural=args.force_neural,
             key_hint=key_hint,
+            engine_version=engine_version,
         )
 
         if not generated_notes:

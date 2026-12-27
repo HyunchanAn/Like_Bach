@@ -817,7 +817,150 @@ class FugueV6Engine:
         all_notes.extend(cadence)
 
         all_notes.sort(key=lambda n: (float(n["offset"]), int(n["voice"])))
+        all_notes = self.repair_voice_leading(all_notes, scale_i, protected_after=ped_end)
         return all_notes, cs1_template
+
+    def repair_voice_leading(
+        self,
+        notes: Sequence[NoteDict],
+        scale: Sequence[int],
+        protected_after: Optional[float] = None,
+        max_passes: int = 3,
+    ) -> List[NoteDict]:
+        """Minimal duration-preserving post-pass to reduce P5, P8, and voice crossings.
+
+        Adjusts only the pitch of offending notes by small diatonic steps or octave shifts
+        without introducing harsh m2/M7 clashes, keeping all rhythmic offsets intact.
+        """
+        repaired = [dict(n) for n in notes]
+        scale_set = set(scale)
+
+        def _active_at_idx(t: float, exclude_idx: int) -> List[Tuple[int, int]]:
+            out: List[Tuple[int, int]] = []
+            for j, nj in enumerate(repaired):
+                if j == exclude_idx:
+                    continue
+                off_j = float(nj["offset"])
+                dur_j = float(nj["duration"])
+                if off_j - 0.005 <= t < off_j + dur_j - 0.005:
+                    out.append((int(nj["voice"]), int(nj["pitch"])))
+            return out
+
+        def _is_safe_candidate(cand: int, voice: int, t: float, idx: int, prev_map: Dict[int, int]) -> bool:
+            lo, hi = VOICE_RANGES[voice]
+            if not (lo <= cand <= hi):
+                return False
+            if (cand % 12) not in scale_set:
+                return False
+            others = _active_at_idx(t, idx)
+            for ov, op in others:
+                # Prevent voice crossing
+                if ov < voice and cand >= op:
+                    return False
+                if ov > voice and cand <= op:
+                    return False
+                # Prevent harsh m2/M7 clash
+                if abs(cand - op) % 12 in (1, 11):
+                    return False
+                # Prevent introducing new parallel 5th/8th against previous slice
+                if ov in prev_map and voice in prev_map:
+                    dp_v = cand - prev_map[voice]
+                    dp_o = op - prev_map[ov]
+                    if dp_v != 0 and dp_o != 0:
+                        iv_prev = abs(prev_map[voice] - prev_map[ov]) % 12
+                        iv_curr = abs(cand - op) % 12
+                        if iv_prev in (0, 7) and iv_curr == iv_prev:
+                            return False
+            return True
+
+        def _find_best_replacement(idx: int, prev_map: Dict[int, int]) -> Optional[int]:
+            n = repaired[idx]
+            v = int(n["voice"])
+            p0 = int(n["pitch"])
+            t = float(n["offset"])
+            # Prefer small diatonic steps first, then safe octave shifts
+            deltas = [1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 12, -12]
+            for d in deltas:
+                cand = p0 + d
+                if _is_safe_candidate(cand, v, t, idx, prev_map):
+                    return cand
+            return None
+
+        for _ in range(max_passes):
+            changed = 0
+            # Collect sorted unique note onset times
+            onsets = sorted({round(float(n["offset"]), 4) for n in repaired})
+            prev_slice: Dict[int, int] = {}
+
+            for t in onsets:
+                if protected_after is not None and t >= protected_after - 0.01:
+                    break
+                cur_indices: Dict[int, int] = {}
+                for i, n in enumerate(repaired):
+                    off_i = float(n["offset"])
+                    dur_i = float(n["duration"])
+                    if off_i - 0.005 <= t < off_i + dur_i - 0.005:
+                        cur_indices[int(n["voice"])] = i
+
+                cur_pitches = {v: int(repaired[idx]["pitch"]) for v, idx in cur_indices.items()}
+
+                # 1. Fix adjacent voice crossings (prefer adjusting inner voice first)
+                for vu, vl in ((1, 2), (2, 3), (3, 4)):
+                    if vu in cur_pitches and vl in cur_pitches and cur_pitches[vu] < cur_pitches[vl]:
+                        # Prefer moving the voice that just attacked at time t
+                        cand_voices = [vl, vu] if abs(float(repaired[cur_indices[vl]]["offset"]) - t) < 0.01 else [vu, vl]
+                        for tv in cand_voices:
+                            idx = cur_indices[tv]
+                            if abs(float(repaired[idx]["offset"]) - t) > 0.01:
+                                continue
+                            new_p = _find_best_replacement(idx, prev_slice)
+                            if new_p is not None:
+                                repaired[idx]["pitch"] = new_p
+                                cur_pitches[tv] = new_p
+                                changed += 1
+                                break
+
+                # 2. Fix parallel 5ths and parallel 8ths across all active voice pairs
+                active_vs = sorted(cur_pitches.keys())
+                for a_pos in range(len(active_vs)):
+                    for b_pos in range(a_pos + 1, len(active_vs)):
+                        v1, v2 = active_vs[a_pos], active_vs[b_pos]
+                        if v1 not in prev_slice or v2 not in prev_slice:
+                            continue
+                        p1_prev, p2_prev = prev_slice[v1], prev_slice[v2]
+                        p1_curr, p2_curr = cur_pitches[v1], cur_pitches[v2]
+                        dp1, dp2 = p1_curr - p1_prev, p2_curr - p2_prev
+                        if dp1 == 0 or dp2 == 0:
+                            continue
+                        if (dp1 > 0 and dp2 > 0) or (dp1 < 0 and dp2 < 0):
+                            iv_prev = abs(p1_prev - p2_prev) % 12
+                            iv_curr = abs(p1_curr - p2_curr) % 12
+                            if iv_prev in (0, 7) and iv_curr == iv_prev:
+                                # Prefer moving an inner voice (2 or 3) that starts at t
+                                order = sorted(
+                                    (v1, v2),
+                                    key=lambda vv: (
+                                        0 if abs(float(repaired[cur_indices[vv]]["offset"]) - t) < 0.01 else 1,
+                                        0 if vv in (2, 3) else 1,
+                                    ),
+                                )
+                                for tv in order:
+                                    idx = cur_indices[tv]
+                                    if abs(float(repaired[idx]["offset"]) - t) > 0.01:
+                                        continue
+                                    new_p = _find_best_replacement(idx, prev_slice)
+                                    if new_p is not None:
+                                        repaired[idx]["pitch"] = new_p
+                                        cur_pitches[tv] = new_p
+                                        changed += 1
+                                        break
+
+                prev_slice = dict(cur_pitches)
+
+            if changed == 0:
+                break
+
+        return repaired
 
 
 if __name__ == "__main__":
