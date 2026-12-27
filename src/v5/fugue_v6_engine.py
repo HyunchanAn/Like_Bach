@@ -152,6 +152,139 @@ def _transpose_subject(
     return out
 
 
+_STD_DURS = (0.125, 0.25, 0.375, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0)
+
+
+class NeuralPriorV53:
+    """Lightweight GPU/CPU wrapper around V5.3 UnifiedTransformerV5 for pitch prior scoring."""
+
+    def __init__(
+        self,
+        model_path: Optional[str] = None,
+        vocab_path: Optional[str] = None,
+    ) -> None:
+        self.available = False
+        self.model = None
+        self.device = "cpu"
+        self.stoi: Dict[str, int] = {}
+        self.pitch_token_ids: Dict[int, int] = {}
+        self._dur_tokens: Dict[float, int] = {}
+        self._cache: Dict[Tuple[int, ...], Dict[int, float]] = {}
+
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        v_path = vocab_path or os.path.join(root, "data", "processed", "v5", "fugue_vocab_v5.pkl")
+        st_path = os.path.join(root, "data", "processed", "v5", "fugue_model_v5.safetensors")
+        pt_path = model_path or os.path.join(root, "data", "processed", "v5", "fugue_model_v5.pt")
+        if not os.path.exists(v_path) or (not os.path.exists(st_path) and not os.path.exists(pt_path)):
+            return
+
+        try:
+            import pickle
+            import torch
+            from src.v5.models import BachTransformerConfig, UnifiedTransformerV5
+
+            with open(v_path, "rb") as f:
+                vocab = pickle.load(f)
+            self.stoi = vocab["stoi"] if isinstance(vocab, dict) else dict(vocab.stoi)
+            vocab_size = len(self.stoi)
+
+            self.device = "cuda" if torch.cuda.is_available() else "cpu"
+            cfg = BachTransformerConfig(
+                model_scale="small",
+                block_size=4096,
+                dropout=0.0,
+                is_causal=True,
+                ignore_index=self.stoi.get("[PAD]", 0),
+            )
+            model = UnifiedTransformerV5(vocab_size=vocab_size, device=self.device, config=cfg)
+            if os.path.exists(st_path):
+                from safetensors.torch import load_file
+                sd = load_file(st_path, device=self.device)
+            else:
+                sd = torch.load(pt_path, map_location=self.device, weights_only=False)
+                if isinstance(sd, dict) and "model_state_dict" in sd:
+                    sd = sd["model_state_dict"]
+            model.load_state_dict(sd, strict=True)
+            model.to(self.device)
+            model.eval()
+            self.model = model
+
+            for p in range(24, 97):
+                tok = f"P{p}"
+                if tok in self.stoi:
+                    self.pitch_token_ids[p] = self.stoi[tok]
+            for d in _STD_DURS:
+                tok = f"D{d}"
+                if tok in self.stoi:
+                    self._dur_tokens[d] = self.stoi[tok]
+            self.available = True
+        except Exception:
+            self.available = False
+
+    def _encode_context(self, existing_notes: Sequence[NoteDict], t: float, voice: int) -> List[int]:
+        recent = [n for n in existing_notes if float(n["offset"]) <= t + 0.005]
+        recent.sort(key=lambda n: (float(n["offset"]), int(n["voice"])))
+        recent = recent[-42:]
+
+        ids: List[int] = []
+        last_bar = -1
+        for n in recent:
+            bar_idx = int(float(n["offset"]) // 4.0) + 1
+            if bar_idx != last_bar:
+                b_tok = f"[BAR_{min(128, max(1, bar_idx))}]"
+                if b_tok in self.stoi:
+                    ids.append(self.stoi[b_tok])
+                last_bar = bar_idx
+            v_tok = f"[VOICE_{int(n['voice'])}]"
+            if v_tok in self.stoi:
+                ids.append(self.stoi[v_tok])
+            p_id = self.pitch_token_ids.get(int(n["pitch"]))
+            if p_id is not None:
+                ids.append(p_id)
+            dur = float(n["duration"])
+            nearest_d = min(_STD_DURS, key=lambda x: abs(x - dur))
+            if nearest_d in self._dur_tokens:
+                ids.append(self._dur_tokens[nearest_d])
+
+        v_tok = f"[VOICE_{voice}]"
+        if v_tok in self.stoi:
+            ids.append(self.stoi[v_tok])
+        return ids[-256:] if ids else [self.stoi.get("[VOICE_1]", 0)]
+
+    def pitch_log_probs(
+        self,
+        existing_notes: Sequence[NoteDict],
+        t: float,
+        voice: int,
+    ) -> Dict[int, float]:
+        if not self.available or self.model is None:
+            return {}
+        ctx = self._encode_context(existing_notes, t, voice)
+        key = tuple(ctx[-48:])
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+
+        import torch
+
+        x = torch.tensor([ctx], dtype=torch.long, device=self.device)
+        with torch.no_grad():
+            logits, _ = self.model(x)
+            last_logits = logits[0, -1]
+            # Normalize log-probabilities strictly over valid pitch tokens
+            p_list = sorted(self.pitch_token_ids.items())
+            ids_t = torch.tensor([tid for _, tid in p_list], dtype=torch.long, device=self.device)
+            p_logits = last_logits.index_select(0, ids_t).float()
+            p_logp = torch.log_softmax(p_logits, dim=0)
+            p_centered = (p_logp - p_logp.mean()).cpu().tolist()
+
+        out = {pitch: max(-6.0, min(6.0, float(val))) for (pitch, _), val in zip(p_list, p_centered)}
+        if len(self._cache) > 4096:
+            self._cache.clear()
+        self._cache[key] = out
+        return out
+
+
 def _choose_counterpoint_pitch(
     t: float,
     dur: float,
@@ -163,6 +296,8 @@ def _choose_counterpoint_pitch(
     prefer_degree_pc: Optional[int] = None,
     previous_slice_map: Optional[Dict[int, int]] = None,
     rng_seed_idx: int = 0,
+    neural_prior: Optional[Dict[int, float]] = None,
+    neural_prior_weight: float = 0.0,
 ) -> Optional[int]:
     """Select the most musical, consonant, independent counterpoint pitch at time t."""
     lo, hi = VOICE_RANGES[voice]
@@ -257,7 +392,11 @@ def _choose_counterpoint_pitch(
                 if abs(p - op) > 12:
                     score -= 10.0
 
-        # 5. Gentle deterministic tie-breaker for melodic variety
+        # 5. Optional V5.3 neural logit prior bonus (centered log-probability)
+        if neural_prior and neural_prior_weight > 0.0:
+            score += neural_prior_weight * neural_prior.get(p, 0.0)
+
+        # 6. Gentle deterministic tie-breaker for melodic variety
         score += 0.3 * (((p * 7 + rng_seed_idx * 13) % 11) - 5)
 
         # Hard skip harsh strong-beat dissonance if better exists
@@ -303,8 +442,20 @@ def _complementary_durations(active_notes: Sequence[NoteDict], t: float, remaini
 class FugueV6Engine:
     """Formal 32-measure 4-voice Baroque Fugue generator (Rule-Skeleton + optional V5.3 neural prior)."""
 
-    def __init__(self, use_neural_prior: bool = False) -> None:
+    def __init__(
+        self,
+        use_neural_prior: bool = False,
+        neural_prior_weight: float = 2.0,
+        neural_prior: Optional[NeuralPriorV53] = None,
+    ) -> None:
         self.use_neural_prior = use_neural_prior
+        self.neural_prior_weight = float(neural_prior_weight)
+        if neural_prior is not None:
+            self.neural_prior = neural_prior
+        elif use_neural_prior:
+            self.neural_prior = NeuralPriorV53()
+        else:
+            self.neural_prior = None
 
     def _generate_counterpoint_line(
         self,
@@ -344,6 +495,9 @@ class FugueV6Engine:
                     break
                 strong_beat = (t % 2.0) < 0.05
                 pref_pc = prefer_pcs[step_idx % len(prefer_pcs)] if prefer_pcs else None
+                prior_map = None
+                if self.use_neural_prior and self.neural_prior is not None and self.neural_prior.available:
+                    prior_map = self.neural_prior.pitch_log_probs(existing_notes, t, voice)
                 p = _choose_counterpoint_pitch(
                     t=t,
                     dur=d,
@@ -355,6 +509,8 @@ class FugueV6Engine:
                     prefer_degree_pc=pref_pc,
                     previous_slice_map=prev_slice_map,
                     rng_seed_idx=step_idx,
+                    neural_prior=prior_map,
+                    neural_prior_weight=self.neural_prior_weight,
                 )
                 if p is not None:
                     line.append({"pitch": p, "duration": round(d, 4), "offset": round(t, 4), "voice": voice})

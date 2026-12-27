@@ -265,3 +265,13 @@
   - [NWC 연동]: src/nwc/nwc_user_tool.py(--engine v5|v6 옵션 및 Fugue-V6 모드 지원) 및 scripts/install_nwc_tool.py(Like Bach: 4-Voice Fugue V6 (32m) 메뉴 등록) 업데이트 및 로컬 NWC2 재등록 완료.
   - [20곡 종단간 재평가(outputs_fugue_v6_32m_repaired/, nwc-conv.exe 변환 오류 0건)]: 평균 P5 1.55 -> 0.25(-83.9%, 16/20곡 0건), P8 2.50 -> 0.70(-72.0%, 11/20곡 0건), VC 1.70 -> 0.10(-94.1%, 19/20곡 0건), HD 1.57% -> 1.53%, AOR 0.884, CS 16.55, Ep 0.97, Str 10.50, Ped 100%. 7/20곡(SONG2, SONG3, SONG5, SONG8, SONG12, SONG13, SONG16)에서 P5=P8=VC=0 달성. 총 20곡 변환+생성+평가 5.46초(0.27s/곡).
   - [검증]: ruff check .(All checks passed!) 및 pytest -q(15 passed in 11.48s) 통과.
+
+
+2026-12-28
+
+- 푸가 V6 뉴럴 프라이어(V5.3) 혼합 실험, feature/nwc-user-tool 통합 병합 및 Hugging Face Hub 배포 완료 (메인 워크스테이션)
+  - [뉴럴 프라이어 브랜치(exp/fugue-v6-neural-prior)]: src/v5/fugue_v6_engine.py에 NeuralPriorV53(UnifiedTransformerV5, model_scale=small, RTX 5080 CUDA 중심화 로그확률 프라이어)을 추가하고, 주제/정격종지를 제외한 대주제(CS1), 자유 대위선, 간주구 반주 및 페달 상성부에 선택적으로 가산하도록 구현함. src/nwc/nwc_user_tool.py에서 V5.3 가중치 존재 시 w=3.0 자동 활성화(부재 시 규칙 골격 자동 폴백) 연동.
+  - [20곡 32마디 A/B 절제 실험(outputs_fugue_v6_neural_prior/)]: w=0.0(P5=0.25, P8=0.70, VC=0.10, zero=7/20, HD=1.53%, 0.022s/곡) vs w=1.5(P5=0.30, P8=0.40, VC=0.05, zero=9/20, HD=1.71%, diff=27.4%) vs w=3.0(P5=0.15, P8=0.35, VC=0.05, zero=11/20, HD=1.62%~1.66%, AOR=0.885, CS=16.85, Ep=0.97, Str=11.15, diff=37.7%, 0.548s/곡) vs w=6.0(P5=0.20, P8=0.35, VC=0.25, zero=9/20, CS=14.10, diff=44.7%). w=3.0을 파레토 최적으로 채택함.
+  - [Hugging Face Hub 업로드]: chemahc94/like-bach-models에 V5.3 아티팩트 4종(fugue_model_v5.pt, fugue_model_v5.safetensors, fugue_model_v5.onnx, fugue_vocab_v5.pkl) 및 release_manifest.json(v4/* 보존, v5_version=v5.3-audit-fixes)을 업로드 완료함.
+  - [브랜치 병합 및 보존]: origin/main(30b7c7a) 독자 UI 트랙은 원본 보존하고, release/v5.3-candidate + feature/fugue-v6-formal + exp/fugue-v6-neural-prior를 feature/nwc-user-tool에 통합 병합 및 원격 푸시 완료.
+  - [보고서]: reports/261228_0210_fugue_v6_neural_prior_and_nwc_release_report.md 작성 완료.

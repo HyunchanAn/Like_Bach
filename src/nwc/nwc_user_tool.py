@@ -493,11 +493,15 @@ def run_generation(
     if not subject_notes:
         return []
 
-    # 0. Dedicated 32-measure formal 6-section Fugue V6 engine
+    # 0. Dedicated 32-measure formal 6-section Fugue V6 engine (with optional V5.3 neural prior)
     if mode == "fugue" and engine_version == "v6":
         from src.v5.fugue_v6_engine import FugueV6Engine
 
-        v6_engine = FugueV6Engine()
+        use_prior = _has_trained_weights("fugue")
+        v6_engine = FugueV6Engine(
+            use_neural_prior=use_prior,
+            neural_prior_weight=3.0 if use_prior else 0.0,
+        )
         v6_notes, _ = v6_engine.generate_fugue(
             subject_notes=subject_notes,
             target_measures=max(32, target_measures),
