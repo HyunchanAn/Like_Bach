@@ -275,3 +275,7 @@
   - [Hugging Face Hub 업로드]: chemahc94/like-bach-models에 V5.3 아티팩트 4종(fugue_model_v5.pt, fugue_model_v5.safetensors, fugue_model_v5.onnx, fugue_vocab_v5.pkl) 및 release_manifest.json(v4/* 보존, v5_version=v5.3-audit-fixes)을 업로드 완료함.
   - [브랜치 병합 및 보존]: origin/main(30b7c7a) 독자 UI 트랙은 원본 보존하고, release/v5.3-candidate + feature/fugue-v6-formal + exp/fugue-v6-neural-prior를 feature/nwc-user-tool에 통합 병합 및 원격 푸시 완료.
   - [보고서]: reports/261228_0210_fugue_v6_neural_prior_and_nwc_release_report.md 작성 완료.
+- FugueV6Engine key_hint 미전달 버그 및 조표 이탈(전조 CS1/응답 임시표 폭증) 수정 (메인 워크스테이션)
+  - [원인]: 바장조(Bb) 입력 주제에서 _infer_key가 A단조(9, True)로 오판하고, CS1/응답(-5/-7/-12 반음)이 음계 스냅 없이 이조되어 F_major_fugue_v6_56m_v2.nwc에 임시표 134개 및 초반 불협화음(HD 2.55%)이 발생함.
+  - [수정]: src/v5/fugue_v6_engine.py에 _parse_key_hint 및 generate_fugue(key_hint=...)를 추가하고, _transpose_subject(snap_scale=...)로 응답 및 CS1 재사용을 활성 음계에 맞춘 뒤 src/nwc/nwc_user_tool.py에서 parsed_doc key_tonic을 전달하도록 연결함.
+  - [검증]: 동일 56마디 바장조 푸가 재평가 시 임시표 134 -> 33(-75.4%), P5=0, P8=0, HD 2.55% -> 1.44%(-43.5%), AOR=0.931 확인.

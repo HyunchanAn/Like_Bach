@@ -28,8 +28,45 @@ MINOR_NAT_SCALE = (0, 2, 3, 5, 7, 8, 10)
 MINOR_HARM_SCALE = (0, 2, 3, 5, 7, 8, 11)
 
 
-def _infer_key(subject_notes: Sequence[NoteDict]) -> Tuple[int, bool]:
-    """Infer (tonic_pc, is_minor) from the subject melody."""
+_KEY_NAME_TO_PC: Dict[str, int] = {
+    "C": 0, "B#": 0,
+    "C#": 1, "DB": 1,
+    "D": 2,
+    "D#": 3, "EB": 3,
+    "E": 4, "FB": 4,
+    "F": 5, "E#": 5,
+    "F#": 6, "GB": 6,
+    "G": 7,
+    "G#": 8, "AB": 8,
+    "A": 9,
+    "A#": 10, "BB": 10,
+    "B": 11, "CB": 11,
+}
+
+
+def _parse_key_hint(key_hint: Optional[str]) -> Optional[Tuple[int, bool]]:
+    """Parse key hint like 'F', 'Bb', 'Dm', 'F# minor' into (tonic_pc, is_minor)."""
+    if not key_hint:
+        return None
+    raw = str(key_hint).strip()
+    if not raw:
+        return None
+    lower = raw.lower()
+    is_minor = "min" in lower or (raw.endswith("m") and len(raw) in (2, 3) and not lower.endswith("maj"))
+    base = raw.replace("minor", "").replace("major", "").replace("min", "").replace("maj", "").strip()
+    if is_minor and base.endswith("m"):
+        base = base[:-1].strip()
+    pc = _KEY_NAME_TO_PC.get(base.upper())
+    if pc is None:
+        return None
+    return pc, is_minor
+
+
+def _infer_key(subject_notes: Sequence[NoteDict], key_hint: Optional[str] = None) -> Tuple[int, bool]:
+    """Infer (tonic_pc, is_minor), preferring explicit key_hint from score metadata."""
+    parsed = _parse_key_hint(key_hint)
+    if parsed is not None:
+        return parsed
     if not subject_notes:
         return 0, False
     ordered = sorted(subject_notes, key=lambda n: float(n["offset"]))
@@ -116,6 +153,7 @@ def _transpose_subject(
     voice: int,
     tonic_pc: int,
     tonal_answer: bool = False,
+    snap_scale: Optional[Sequence[int]] = None,
 ) -> List[NoteDict]:
     """Place a transposed Subject or Tonal Answer starting at start_offset."""
     if not subject_notes:
@@ -139,6 +177,9 @@ def _transpose_subject(
         # Authentic Baroque Tonal Answer: opening dominant (5) answers as tonic (1)
         if tonal_answer and idx == 0 and (int(n["pitch"]) % 12) == dom_pc:
             p -= 2
+        # Optional diatonic snap (used for invertible CS1 reuse to avoid spurious accidentals)
+        if snap_scale and (p % 12) not in snap_scale:
+            p = min(range(p - 1, p + 2), key=lambda cand: (0 if (cand % 12) in snap_scale else 1, abs(cand - p)))
         # Clamp strictly into voice range by octave
         p = _snap_to_range(p, voice)
         out.append(
@@ -631,6 +672,7 @@ class FugueV6Engine:
         target_measures: int = 32,
         beats_per_bar: float = 4.0,
         tonal_answer: bool = True,
+        key_hint: Optional[str] = None,
     ) -> Tuple[List[NoteDict], List[NoteDict]]:
         """Generate a complete formal 4-voice fugue.
 
@@ -639,7 +681,7 @@ class FugueV6Engine:
         if not subject_notes:
             return [], []
 
-        tonic_pc, is_minor = _infer_key(subject_notes)
+        tonic_pc, is_minor = _infer_key(subject_notes, key_hint=key_hint)
         scale_i = _scale_pcs(tonic_pc, is_minor)
         dom_pc = (tonic_pc + 7) % 12
         rel_pc = (tonic_pc + 3) % 12 if is_minor else (tonic_pc + 9) % 12
@@ -669,7 +711,7 @@ class FugueV6Engine:
 
         # m3~4: Voice 2 Answer (V) + Voice 1 Countersubject (CS1)
         ans_start = subj_len_beats
-        v2_ans = _transpose_subject(subj_sorted, ans_start, -5, voice=2, tonic_pc=tonic_pc, tonal_answer=tonal_answer)
+        v2_ans = _transpose_subject(subj_sorted, ans_start, -5, voice=2, tonic_pc=tonic_pc, tonal_answer=tonal_answer, snap_scale=scale_mid)
         all_notes.extend(v2_ans)
         cs1_notes = self._generate_counterpoint_line(
             voice=1,
@@ -699,7 +741,7 @@ class FugueV6Engine:
         t_start = 2.0 * subj_len_beats
         v3_subj = _transpose_subject(subj_sorted, t_start, -12, voice=3, tonic_pc=tonic_pc, tonal_answer=False)
         all_notes.extend(v3_subj)
-        v2_cs = _transpose_subject(cs1_template, t_start, -7, voice=2, tonic_pc=tonic_pc, tonal_answer=False)
+        v2_cs = _transpose_subject(cs1_template, t_start, -7, voice=2, tonic_pc=tonic_pc, tonal_answer=False, snap_scale=scale_i)
         all_notes.extend(v2_cs)
         v1_free1 = self._generate_counterpoint_line(
             voice=1,
@@ -716,9 +758,9 @@ class FugueV6Engine:
 
         # m7~8: Voice 4 Answer (V) + Voice 3 CS1 (transposed -12) + Voice 1 & 2 free
         b_start = 3.0 * subj_len_beats
-        v4_ans = _transpose_subject(subj_sorted, b_start, -17, voice=4, tonic_pc=tonic_pc, tonal_answer=tonal_answer)
+        v4_ans = _transpose_subject(subj_sorted, b_start, -17, voice=4, tonic_pc=tonic_pc, tonal_answer=tonal_answer, snap_scale=scale_mid)
         all_notes.extend(v4_ans)
-        v3_cs = _transpose_subject(cs1_template, b_start, -12, voice=3, tonic_pc=tonic_pc, tonal_answer=False)
+        v3_cs = _transpose_subject(cs1_template, b_start, -12, voice=3, tonic_pc=tonic_pc, tonal_answer=False, snap_scale=scale_i)
         all_notes.extend(v3_cs)
         v2_free1 = self._generate_counterpoint_line(
             voice=2,
@@ -791,7 +833,7 @@ class FugueV6Engine:
         mid_semi = 3 if is_minor else 7  # Relative major (III) or Dominant (V)
         v4_mid = _transpose_subject(subj_sorted, mid_start, mid_semi - 24, voice=4, tonic_pc=tonic_pc, tonal_answer=False)
         all_notes.extend(v4_mid)
-        v1_mid_cs = _transpose_subject(cs1_template, mid_start, mid_semi, voice=1, tonic_pc=tonic_pc, tonal_answer=False)
+        v1_mid_cs = _transpose_subject(cs1_template, mid_start, mid_semi, voice=1, tonic_pc=tonic_pc, tonal_answer=False, snap_scale=scale_mid)
         all_notes.extend(v1_mid_cs)
         v2_mid_free = self._generate_counterpoint_line(
             voice=2,
@@ -809,7 +851,7 @@ class FugueV6Engine:
         mid2_start = mid_start + subj_len_beats
         v3_mid2 = _transpose_subject(subj_sorted, mid2_start, mid_semi - 12, voice=3, tonic_pc=tonic_pc, tonal_answer=False)
         all_notes.extend(v3_mid2)
-        v2_mid2_cs = _transpose_subject(cs1_template, mid2_start, mid_semi - 5, voice=2, tonic_pc=tonic_pc, tonal_answer=False)
+        v2_mid2_cs = _transpose_subject(cs1_template, mid2_start, mid_semi - 5, voice=2, tonic_pc=tonic_pc, tonal_answer=False, snap_scale=scale_mid)
         all_notes.extend(v2_mid2_cs)
         v4_mid2_free = self._generate_counterpoint_line(
             voice=4,

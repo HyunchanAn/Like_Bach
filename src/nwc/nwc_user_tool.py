@@ -506,6 +506,7 @@ def run_generation(
             subject_notes=subject_notes,
             target_measures=max(32, target_measures),
             beats_per_bar=beats_per_bar,
+            key_hint=key_hint,
         )
         if v6_notes:
             return v6_notes
