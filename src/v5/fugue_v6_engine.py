@@ -339,6 +339,7 @@ def _choose_counterpoint_pitch(
     rng_seed_idx: int = 0,
     neural_prior: Optional[Dict[int, float]] = None,
     neural_prior_weight: float = 0.0,
+    recent_pitches: Optional[Sequence[int]] = None,
 ) -> Optional[int]:
     """Select the most musical, consonant, independent counterpoint pitch at time t."""
     lo, hi = VOICE_RANGES[voice]
@@ -433,11 +434,20 @@ def _choose_counterpoint_pitch(
                 if abs(p - op) > 12:
                     score -= 10.0
 
-        # 5. Optional V5.3 neural logit prior bonus (centered log-probability)
+        # 5. Anti-oscillation guard: strongly discourage A-B-A pendulum loops and stuck notes
+        if recent_pitches:
+            if len(recent_pitches) >= 2 and p == recent_pitches[-2]:
+                score -= 22.0
+            if len(recent_pitches) >= 3 and p == recent_pitches[-3]:
+                score -= 12.0
+            if recent_pitches[-6:].count(p) >= 2:
+                score -= 14.0
+
+        # 6. Optional V5.3 neural logit prior bonus (centered log-probability)
         if neural_prior and neural_prior_weight > 0.0:
             score += neural_prior_weight * neural_prior.get(p, 0.0)
 
-        # 6. Gentle deterministic tie-breaker for melodic variety
+        # 7. Gentle deterministic tie-breaker for melodic variety
         score += 0.3 * (((p * 7 + rng_seed_idx * 13) % 11) - 5)
 
         # Hard skip harsh strong-beat dissonance if better exists
@@ -451,21 +461,43 @@ def _choose_counterpoint_pitch(
     return best_p
 
 
-def _complementary_durations(active_notes: Sequence[NoteDict], t: float, remaining_in_bar: float) -> List[float]:
-    """Choose complementary Baroque rhythm durations: faster when others sustain, slower when others run."""
+def _complementary_durations(
+    active_notes: Sequence[NoteDict],
+    t: float,
+    remaining_in_bar: float,
+    bar_idx: int = 0,
+    voice: int = 1,
+) -> List[float]:
+    """Choose complementary Baroque rhythm durations, varied across bars to avoid loops."""
     durs_at_t = [float(n["duration"]) for n in active_notes]
+    rot = (bar_idx + voice) % 3
     if not durs_at_t:
-        cands = [1.0, 0.5, 0.5, 1.0, 1.0]
+        pools = [
+            [1.0, 0.5, 0.5, 1.0, 1.0],
+            [0.5, 0.5, 1.0, 1.0, 1.0],
+            [1.5, 0.5, 1.0, 1.0],
+        ]
     else:
         min_d = min(durs_at_t)
         if min_d <= 0.5:
-            # Other voice is running in eighths -> hold quarter or half for clarity
-            cands = [1.0, 2.0, 1.0, 0.5]
+            pools = [
+                [1.0, 2.0, 1.0],
+                [2.0, 1.0, 1.0],
+                [1.0, 1.0, 0.5, 0.5, 1.0],
+            ]
         elif min_d >= 1.5:
-            # Other voice is sustaining -> animate with flowing eighths/quarters
-            cands = [0.5, 0.5, 1.0, 0.5, 0.5]
+            pools = [
+                [0.5, 0.5, 1.0, 0.5, 0.5, 1.0],
+                [1.0, 0.5, 0.5, 0.5, 0.5, 1.0],
+                [0.5, 0.5, 0.5, 0.5, 1.0, 1.0],
+            ]
         else:
-            cands = [0.5, 0.5, 1.0, 1.0]
+            pools = [
+                [0.5, 0.5, 1.0, 1.0, 1.0],
+                [1.0, 0.5, 0.5, 1.0, 1.0],
+                [1.0, 1.0, 0.5, 0.5, 1.0],
+            ]
+    cands = pools[rot]
     out: List[float] = []
     acc = 0.0
     for d in cands:
@@ -516,8 +548,10 @@ class FugueV6Engine:
         step_idx = seed_offset
         cur_prev = prev_pitch
         prev_slice_map: Dict[int, int] = {}
+        recent_pitches: List[int] = [int(prev_pitch)] if prev_pitch is not None else []
 
         while t < end_offset - 0.01:
+            bar_idx = int(t // beats_per_bar)
             bar_pos = t % beats_per_bar
             rem_in_bar = min(beats_per_bar - bar_pos, end_offset - t)
             active_now = _active_pitches_at(existing_notes, t, exclude_voice=voice)
@@ -530,7 +564,7 @@ class FugueV6Engine:
                 step_idx += 1
                 continue
 
-            durs = _complementary_durations(active_objs, t, rem_in_bar)
+            durs = _complementary_durations(active_objs, t, rem_in_bar, bar_idx=bar_idx, voice=voice)
             for d in durs:
                 if t >= end_offset - 0.01:
                     break
@@ -549,13 +583,17 @@ class FugueV6Engine:
                     strong_beat=strong_beat,
                     prefer_degree_pc=pref_pc,
                     previous_slice_map=prev_slice_map,
-                    rng_seed_idx=step_idx,
+                    rng_seed_idx=step_idx + bar_idx * 7,
                     neural_prior=prior_map,
                     neural_prior_weight=self.neural_prior_weight,
+                    recent_pitches=recent_pitches,
                 )
                 if p is not None:
                     line.append({"pitch": p, "duration": round(d, 4), "offset": round(t, 4), "voice": voice})
                     cur_prev = p
+                    recent_pitches.append(p)
+                    if len(recent_pitches) > 12:
+                        recent_pitches = recent_pitches[-12:]
                     prev_slice_map = {ov: op for ov, op in _active_pitches_at(existing_notes, t, exclude_voice=voice)}
                     prev_slice_map[voice] = p
                 t += d

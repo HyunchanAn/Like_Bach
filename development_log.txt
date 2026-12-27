@@ -279,3 +279,7 @@
   - [원인]: 바장조(Bb) 입력 주제에서 _infer_key가 A단조(9, True)로 오판하고, CS1/응답(-5/-7/-12 반음)이 음계 스냅 없이 이조되어 F_major_fugue_v6_56m_v2.nwc에 임시표 134개 및 초반 불협화음(HD 2.55%)이 발생함.
   - [수정]: src/v5/fugue_v6_engine.py에 _parse_key_hint 및 generate_fugue(key_hint=...)를 추가하고, _transpose_subject(snap_scale=...)로 응답 및 CS1 재사용을 활성 음계에 맞춘 뒤 src/nwc/nwc_user_tool.py에서 parsed_doc key_tonic을 전달하도록 연결함.
   - [검증]: 동일 56마디 바장조 푸가 재평가 시 임시표 134 -> 33(-75.4%), P5=0, P8=0, HD 2.55% -> 1.44%(-43.5%), AOR=0.931 확인.
+- 푸가 V6 스트레토 꼬리 구간(m48~52) 진자 반복 루프(A-B-A-B) 제거 (메인 워크스테이션)
+  - [원인]: _generate_counterpoint_line의 고정 시드와 _complementary_durations의 단일 리듬 패턴([1.0, 2.0, 1.0])으로 인해 스트레토 꼬리 구간에서 S/A/B가 2음 진동(Pos 3<->4, 1<->2, 5<->6)을 5마디 연속 반복함.
+  - [수정]: src/v5/fugue_v6_engine.py에 recent_pitches 기반 반진동 페널티(A-B-A -22, A-B-C-A -12, 최근 6음 중 2회 이상 -14), 마디별 시드 증가(step_idx + bar_idx*7), 마디/성부별 리듬 풀 순환을 적용함.
+  - [검증]: F_major_fugue_v6_56m_v4.nwc(m48~52)에서 2음 반복 완전히 해소됨(Bass 순차 하행/반등 진행), VC=0, HD=1.40%, AOR=0.933 확인.
